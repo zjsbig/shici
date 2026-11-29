@@ -8,7 +8,8 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const DAY = 86400000;
 const STORE_KEY = 'shici.v1';
-const INTERVALS = [0, 1, 3, 7, 15, 30]; // 阶段 0..5，下次间隔（天）
+const INTERVALS = [0, 1, 2, 4, 7, 15, 30, 60, 120]; // 记忆阶段 0..8，下次间隔（天）
+const MAX_STAGE = INTERVALS.length - 1;
 const IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
 const KBD_SAVE = IS_MAC ? '⌘S' : 'Ctrl+S';
 const PRESET_TAGS = ['高频', '易混词', '熟词僻义', '写作', '口语', '听力', '阅读'];
@@ -70,6 +71,11 @@ function normalizeStudy(x) {
     words: st.words && typeof st.words === 'object' ? st.words : {},
     day: typeof st.day === 'string' ? st.day : '',
     newToday: Number.isFinite(st.newToday) ? st.newToday : 0,
+    log: st.log && typeof st.log === 'object' ? st.log : {},
+    quiz: {
+      total: Number.isFinite(st.quiz && st.quiz.total) ? st.quiz.total : 0,
+      correct: Number.isFinite(st.quiz && st.quiz.correct) ? st.quiz.correct : 0,
+    },
   };
 }
 
@@ -855,14 +861,15 @@ function gradeEntry(e, rating) {
     e.stage = 0;
     e.nextReview = now + 10 * 60000;
     if (e.status === 'known') e.status = 'learning';
+    e.lapses = (e.lapses || 0) + 1;
   } else if (rating === 'fuzzy') {
-    e.stage = Math.max(1, Math.min(5, e.stage || 1));
+    e.stage = Math.max(1, Math.min(MAX_STAGE, e.stage || 1));
     e.nextReview = now + Math.max(0.5, INTERVALS[e.stage] / 2) * DAY;
     if (e.status === 'new') e.status = 'learning';
   } else {
-    e.stage = Math.min(5, (e.stage || 0) + 1);
+    e.stage = Math.min(MAX_STAGE, (e.stage || 0) + 1);
     e.nextReview = now + INTERVALS[e.stage] * DAY;
-    e.status = e.stage >= 5 ? 'known' : 'learning';
+    e.status = e.stage >= MAX_STAGE ? 'known' : 'learning';
   }
   e.reviews = (e.reviews || 0) + 1;
   e.lastReview = now;
@@ -1035,10 +1042,70 @@ function studyDueWords(book) {
   });
 }
 
+function studyBadWords() {
+  const st = state.study;
+  return Object.keys(st.words)
+    .filter((w) => (st.words[w].bad || 0) > 0)
+    .sort((a, b) => (st.words[b].bad || 0) - (st.words[a].bad || 0));
+}
+
+function studyLogDay(day) {
+  return (state.study.log && state.study.log[day]) || { new: 0, review: 0 };
+}
+
+function studyStreak() {
+  let streak = 0;
+  const d = new Date();
+  const has = (k) => {
+    const l = state.study.log[k];
+    return l && ((l.new || 0) + (l.review || 0) > 0);
+  };
+  if (!has(todayKey(d))) d.setDate(d.getDate() - 1);
+  while (has(todayKey(d))) { streak++; d.setDate(d.getDate() - 1); }
+  return streak;
+}
+
+function studyStats() {
+  const st = state.study;
+  const today = studyLogDay(todayKey());
+  const acc = st.quiz.total ? Math.round((st.quiz.correct / st.quiz.total) * 100) : null;
+  return {
+    learned: Object.keys(st.words).length,
+    streak: studyStreak(),
+    todayNew: today.new || 0,
+    todayReview: today.review || 0,
+    acc,
+  };
+}
+
+function studyWeek() {
+  const out = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const l = studyLogDay(todayKey(d));
+    out.push({ label: '日一二三四五六'[d.getDay()], n: (l.new || 0) + (l.review || 0) });
+  }
+  return out;
+}
+
+function studyHeat() {
+  const out = [];
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const l = studyLogDay(todayKey(d));
+    const n = (l.new || 0) + (l.review || 0);
+    out.push({ n, lv: n === 0 ? 0 : n < 5 ? 1 : n < 12 ? 2 : 3 });
+  }
+  return out;
+}
+
 function renderStudy() {
   const root = $('#studyRoot');
   if (!root) return;
   studyDailyReset();
+  if (ui.quiz) return renderQuiz(root);
   if (ui.study) return renderStudySession(root);
 
   const st = state.study;
@@ -1047,26 +1114,51 @@ function renderStudy() {
   const due = studyDueWords(st.book).length;
   const newLeft = Math.max(0, st.goal - st.newToday);
   const pct = pool.length ? Math.round((learned / pool.length) * 100) : 0;
+  const stats = studyStats();
+  const bad = studyBadWords();
+  const week = studyWeek();
+  const heat = studyHeat();
+  const maxWeek = Math.max(1, ...week.map((d) => d.n));
+  const accText = stats.acc === null ? '—' : stats.acc + '%';
   const sub = $('#studySub');
   if (sub) sub.textContent = `${st.book}词书 · 已学 ${learned} / ${pool.length}`;
 
   root.innerHTML = `<div class="study-wrap">
     <div class="study-hero card">
       <div class="study-hero-main">
-        <div class="section-label">今 日 任 务</div>
+        <div class="section-label">今 日 计 划</div>
         <div class="study-nums">
-          <div class="study-num"><b>${newLeft}</b><span>新词</span></div>
           <div class="study-num"><b>${due}</b><span>待复习</span></div>
-          <div class="study-num"><b>${learned}</b><span>本词书已学</span></div>
+          <div class="study-num"><b>${newLeft}</b><span>新词</span></div>
+          <div class="study-num"><b>${stats.todayNew + stats.todayReview}</b><span>今日已学</span></div>
         </div>
-        <p class="hint">按遗忘曲线安排：1 / 3 / 7 / 15 / 30 天。今天学的新词，明天会回来考你。</p>
-        <button class="btn primary" id="startStudyBtn" type="button" ${newLeft + due ? '' : 'disabled'}>
-          ${newLeft + due ? '开 始 学 习' : '今日任务已完成'}
-        </button>
+        <div class="plan-actions">
+          <button class="btn primary" id="startStudyBtn" type="button" ${due + newLeft ? '' : 'disabled'}>${due + newLeft ? '开 始 学 习' : '今日任务完成'}</button>
+          <button class="btn ghost" id="startReviewOnlyBtn" type="button" ${due ? '' : 'disabled'}>只复习 ${due}</button>
+          <button class="btn ghost" id="startQuizBtn" type="button">词义测验</button>
+        </div>
+        <p class="hint">先复习到期词，再学新词。记忆阶段越往后，间隔越长：${INTERVALS.slice(1).join(' / ')} 天。</p>
       </div>
       <div class="study-ring">
         <div class="ring-big" style="--pct:${pct}"><b>${pct}%</b></div>
         <span>词书进度</span>
+      </div>
+    </div>
+
+    <div class="study-stats card">
+      <div class="section-label">学 习 统 计</div>
+      <div class="stat-row">
+        <div class="stat-mini"><b>${stats.learned}</b><span>累计学习</span></div>
+        <div class="stat-mini"><b>${stats.streak}</b><span>连续打卡</span></div>
+        <div class="stat-mini"><b>${stats.todayNew}</b><span>今日新词</span></div>
+        <div class="stat-mini"><b>${accText}</b><span>测验正确率</span></div>
+      </div>
+      <div class="week-row">
+        <div class="week-bars" role="img" aria-label="近七天学习量">${week.map((d) => `<div class="wb"><i style="height:${Math.max(4, Math.round((d.n / maxWeek) * 100))}%"></i><span>${d.label}</span></div>`).join('')}</div>
+        <div class="heat">
+          <div class="heat-title">近 30 天</div>
+          <div class="heat-grid">${heat.map((h) => `<span class="hc lv${h.lv}" title="${h.n} 个"></span>`).join('')}</div>
+        </div>
       </div>
     </div>
 
@@ -1080,18 +1172,33 @@ function renderStudy() {
         <div class="goal-chips">${[10, 20, 30, 50].map((g) => `<button class="goal-chip ${g === st.goal ? 'on' : ''}" type="button" data-goal="${g}">${g} 个</button>`).join('')}</div>
       </div>
     </div>
+
+    ${bad.length ? `<div class="study-bad card">
+      <div class="section-label">易 错 词<span class="bad-count">${bad.length} 个</span></div>
+      <div class="bad-words">${bad.slice(0, 10).map((w) => `<button class="bad-chip" type="button" data-review-word="${esc(w)}"><b>${esc(w)}</b><span>错 ${st.words[w].bad} 次</span></button>`).join('')}</div>
+      <button class="btn ghost" id="reviewBadBtn" type="button">复习易错词</button>
+    </div>` : ''}
   </div>`;
 }
 
-function startStudy() {
+function startStudy(mode) {
   const st = state.study;
-  const now = Date.now();
-  const due = studyDueWords(st.book);
-  const newLeft = Math.max(0, st.goal - st.newToday);
-  const fresh = studyPool(st.book).filter((w) => !st.words[w]).slice(0, newLeft);
-  const queue = [...due, ...fresh];
-  if (!queue.length) { toast('这个词书今天的任务完成了'); return; }
-  ui.study = { queue, i: 0, flipped: false, stats: { good: 0, fuzzy: 0, bad: 0 } };
+  let queue = [];
+  if (mode === 'review') {
+    queue = studyDueWords(st.book);
+  } else if (mode === 'bad') {
+    queue = studyBadWords().slice(0, 30);
+  } else {
+    const due = studyDueWords(st.book);
+    const newLeft = Math.max(0, st.goal - st.newToday);
+    const fresh = studyPool(st.book).filter((w) => !st.words[w]).slice(0, newLeft);
+    queue = [...due, ...fresh];
+  }
+  if (!queue.length) {
+    toast(mode === 'review' ? '现在没有到期的词' : '今天的任务完成了');
+    return;
+  }
+  ui.study = { queue, i: 0, flipped: false, mode: mode || 'mix', stats: { good: 0, fuzzy: 0, bad: 0 } };
   renderStudy();
 }
 
@@ -1099,22 +1206,37 @@ function gradeStudy(word, rating) {
   const st = state.study;
   const now = Date.now();
   const isNew = !st.words[word];
-  const rec = st.words[word] || { stage: 0, next: now, last: 0, book: st.book };
+  const rec = st.words[word] || { stage: 0, next: now, last: 0, book: st.book, bad: 0 };
   if (rating === 'bad') {
     rec.stage = 0;
     rec.next = now + 10 * 60000;
+    rec.bad = (rec.bad || 0) + 1;
   } else if (rating === 'fuzzy') {
-    rec.stage = Math.max(1, Math.min(5, rec.stage || 1));
+    rec.stage = Math.max(1, Math.min(MAX_STAGE, rec.stage || 1));
     rec.next = now + Math.max(0.5, INTERVALS[rec.stage] / 2) * DAY;
   } else {
-    rec.stage = Math.min(5, (rec.stage || 0) + 1);
+    rec.stage = Math.min(MAX_STAGE, (rec.stage || 0) + 1);
     rec.next = now + INTERVALS[rec.stage] * DAY;
+    rec.bad = Math.max(0, (rec.bad || 0) - 1);
   }
   rec.last = now;
   rec.book = st.book;
   st.words[word] = rec;
   if (isNew) st.newToday += 1;
+
+  const day = todayKey();
+  st.log[day] = st.log[day] || { new: 0, review: 0 };
+  if (isNew) st.log[day].new += 1; else st.log[day].review += 1;
+
   if (ui.study) ui.study.stats[rating === 'bad' ? 'bad' : rating === 'fuzzy' ? 'fuzzy' : 'good'] += 1;
+}
+
+function nextReviewText(ts) {
+  const diff = ts - Date.now();
+  if (diff <= 0) return '现在';
+  if (diff < 3600000) return Math.round(diff / 60000) + ' 分钟后';
+  if (diff < 86400000) return Math.round(diff / 3600000) + ' 小时后';
+  return Math.round(diff / 86400000) + ' 天后';
 }
 
 function renderStudySession(root) {
@@ -1125,24 +1247,27 @@ function renderStudySession(root) {
       <h3>这一轮背完了</h3>
       <p>认识 ${s.stats.good} 个 · 模糊 ${s.stats.fuzzy} 个 · 不认识 ${s.stats.bad} 个</p>
       <div style="display:flex;gap:10px;justify-content:center">
-        <button class="btn ghost" type="button" id="studyAgainBtn">再学一轮</button>
-        <button class="btn primary" type="button" id="studyToBookBtn">回生词本</button>
+        <button class="btn ghost" type="button" id="studyAgainBtn">再来一轮</button>
+        <button class="btn primary" type="button" id="studyBackBtn">回背单词</button>
       </div>
     </div>`;
-    $('#studyAgainBtn').onclick = () => { ui.study = null; startStudy(); };
-    $('#studyToBookBtn').onclick = () => { ui.study = null; switchTab('book'); };
     return;
   }
   const st = state.study;
   const word = s.queue[s.i];
   const local = getLocal(word);
+  const rec = st.words[word];
   const total = s.queue.length;
   const pct = Math.round((s.i / total) * 100);
+  const modeLabel = s.mode === 'review' ? '复习' : s.mode === 'bad' ? '易错词' : (rec ? '复习' : '新词');
   const sensesHtml = local && local.senses.length
     ? `<ol class="sense-list center">${local.senses.map((x) => `<li><span class="pos-pill">${esc(posLabel(x.pos))}</span><span class="sense-text">${esc(x.m)}</span></li>`).join('')}</ol>`
     : `<div class="flash-zh">（本地词库暂无释义）</div>`;
   const tagsHtml = local && local.tags && local.tags.length
     ? `<div class="meta">${local.tags.map((t) => `<span class="chip exam">${esc(t)}</span>`).join('')}</div>`
+    : '';
+  const stageHtml = rec
+    ? `<div class="flash-stage">记忆阶段 ${rec.stage} / ${MAX_STAGE}${rec.next ? ` · 下次 ${nextReviewText(rec.next)}` : ''}</div>`
     : '';
 
   root.innerHTML = `<div class="review-wrap">
@@ -1154,121 +1279,103 @@ function renderStudySession(root) {
     <div class="flashcard ${s.flipped ? 'flipped' : ''}" id="studyCard" tabindex="0" role="button" aria-label="点击翻面">
       <div class="flash-inner">
         <div class="face front">
-          <span class="chip">${esc(st.book)} · 词书</span>
+          <span class="chip">${esc(st.book)} · ${modeLabel}</span>
           <div class="flash-word">${esc(word)}</div>
           ${local && local.phonetic ? `<div class="flash-ph">/${esc(local.phonetic)}/</div>` : ''}
           <button class="icon-btn sm" type="button" id="studySpeak" aria-label="朗读">${ICONS.speaker}</button>
-          <div class="flash-hint">点击卡片看释义</div>
+          <button class="btn ghost reveal-btn" type="button" id="studyReveal">显 示 释 义</button>
+          <div class="flash-hint">点卡片或按钮看释义</div>
         </div>
         <div class="face back">
           ${sensesHtml}
           ${tagsHtml}
+          ${stageHtml}
           <button class="btn ghost study-add" type="button" id="studyAddBtn">收进生词本</button>
-          <div class="flash-hint">认识就过，不认识明天再来</div>
+          <div class="grade-inline">
+            <button class="btn g-bad" type="button" data-grade="bad">不认识</button>
+            <button class="btn g-fuzzy" type="button" data-grade="fuzzy">模糊</button>
+            <button class="btn g-good" type="button" data-grade="good">认识</button>
+          </div>
         </div>
       </div>
-    </div>
-    <div class="grade-row">
-      <button class="btn" type="button" data-grade="bad" ${s.flipped ? '' : 'disabled'}>不认识</button>
-      <button class="btn" type="button" data-grade="fuzzy" ${s.flipped ? '' : 'disabled'}>模糊</button>
-      <button class="btn" type="button" data-grade="good" ${s.flipped ? '' : 'disabled'}>认识</button>
     </div>
   </div>`;
 }
 
-function addWordToBook(word) {
-  if (findEntryByText(word)) { toast('这个词已经在生词本里了'); return; }
-  const local = getLocal(word);
-  if (!local) return;
-  const senses = local.senses.slice(0, 3).map((x) => ({ pos: x.pos || '', m: x.m || '' }));
-  const entry = {
-    id: uid(),
-    type: 'word',
-    text: word,
-    zh: sensesToZh(senses),
-    senses,
-    phonetic: local.phonetic || '',
-    exams: local.tags || [],
-    exam: (local.tags && local.tags[0]) || '',
-    forms: local.forms || [],
-    defs: [],
-    examples: [],
-    audio: '',
-    note: '', tags: [],
-    starred: false,
-    status: 'new',
-    stage: 0,
-    reviews: 0,
-    nextReview: Date.now(),
-    createdAt: Date.now(),
-    lastReview: 0,
+/* 词义测验 */
+function startQuiz() {
+  const st = state.study;
+  const learned = Object.keys(st.words);
+  const pool = learned.length >= 4 ? learned : studyPool(st.book);
+  const words = [...pool].sort(() => Math.random() - 0.5).slice(0, 10);
+  if (words.length < 4) { toast('先学几个词再来测验吧'); return; }
+  const senseOf = (w) => {
+    const l = getLocal(w);
+    if (!l || !l.senses.length) return '';
+    const p = l.senses.find((x) => x.pos === 'adj' || x.pos === 'v') || l.senses[0];
+    return p.m;
   };
-  state.entries.unshift(entry);
-  saveState();
-  toast('已收进生词本');
-}
-
-/* ---------------- 大辞典 ---------------- */
-const DICT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
-const dictUI = { q: '', tag: '', letter: '', page: 0, per: 30 };
-let dictAllCache = null;
-
-function dictAllWords() {
-  if (!dictAllCache) dictAllCache = Object.keys(window.DICT || {}).sort();
-  return dictAllCache;
-}
-
-function dictFilteredWords() {
-  const q = dictUI.q.trim().toLowerCase();
-  const { tag, letter } = dictUI;
-  return dictAllWords().filter((w) => {
-    if (letter && w[0].toUpperCase() !== letter) return false;
-    if (tag && !(window.DICT[w][3] || []).includes(tag)) return false;
-    if (q && !w.includes(q)) return false;
-    return true;
+  const allPool = studyPool(st.book);
+  const items = words.map((w) => {
+    const correct = senseOf(w) || '（暂无释义）';
+    const others = [];
+    let guard = 0;
+    while (others.length < 3 && guard < 200) {
+      guard++;
+      const x = allPool[Math.floor(Math.random() * allPool.length)];
+      if (!x || x === w) continue;
+      const t = senseOf(x);
+      if (t && t !== correct && !others.includes(t)) others.push(t);
+    }
+    const options = [correct, ...others].sort(() => Math.random() - 0.5);
+    return { word: w, options, answer: correct };
   });
+  ui.quiz = { items, i: 0, correct: 0, locked: false };
+  renderStudy();
 }
 
-function renderDict() {
-  const list = $('#dictList');
-  if (!list) return;
-  const words = dictFilteredWords();
-  const pages = Math.max(1, Math.ceil(words.length / dictUI.per));
-  dictUI.page = Math.min(Math.max(0, dictUI.page), pages - 1);
-  const start = dictUI.page * dictUI.per;
-  const slice = words.slice(start, start + dictUI.per);
-  const count = $('#dictCount');
-  if (count) count.textContent = `共 ${dictAllWords().length} 个词条 · 当前 ${words.length}`;
+function finishQuiz() {
+  const st = state.study;
+  st.quiz.total += ui.quiz.items.length;
+  st.quiz.correct += ui.quiz.correct;
+  const day = todayKey();
+  st.log[day] = st.log[day] || { new: 0, review: 0 };
+  st.log[day].quiz = (st.log[day].quiz || 0) + 1;
+  saveState();
+  renderStudy();
+}
 
-  list.innerHTML = slice.map((w) => {
-    const v = window.DICT[w];
-    const zh = (v[2] && v[2][0] && v[2][0][1]) || '';
-    const tags = (v[3] || []).slice(0, 3).map((t) => `<span class="tag">${esc(t)}</span>`).join('');
-    const ph = v[1] ? `<span class="dph">/${esc(v[1])}/</span>` : '';
-    return `<div class="dict-row" data-dict-word="${esc(w)}" role="button" tabindex="0">
-      <div class="dw">${esc(v[0] || w)}${ph}</div>
-      <div class="dz">${esc(zh)}</div>
-      <div class="dt">${tags}</div>
+function renderQuiz(root) {
+  const q = ui.quiz;
+  if (q.i >= q.items.length) {
+    const pct = Math.round((q.correct / q.items.length) * 100);
+    root.innerHTML = `<div class="review-wrap review-done">
+      <div class="big">${pct >= 80 ? '🎉' : '💪'}</div>
+      <h3>测验完成 · ${q.correct} / ${q.items.length}</h3>
+      <p>正确率 ${pct}%${pct >= 80 ? '，状态不错' : '，再背一轮更稳'}</p>
+      <div style="display:flex;gap:10px;justify-content:center">
+        <button class="btn ghost" type="button" id="quizAgainBtn">再来一轮</button>
+        <button class="btn primary" type="button" id="quizBackBtn">回背单词</button>
+      </div>
     </div>`;
-  }).join('') || '<div class="empty">没有找到匹配的词，换个拼写试试。</div>';
-
-  const pager = $('#dictPager');
-  if (pager) {
-    pager.innerHTML = `<button class="btn ghost" type="button" data-page="${dictUI.page - 1}" ${dictUI.page === 0 ? 'disabled' : ''}>上一页</button>
-      <span class="pager-info">${dictUI.page + 1} / ${pages}</span>
-      <button class="btn ghost" type="button" data-page="${dictUI.page + 1}" ${dictUI.page >= pages - 1 ? 'disabled' : ''}>下一页</button>`;
+    return;
   }
-
-  const letters = $('#letterRow');
-  if (letters && !letters.children.length) {
-    letters.innerHTML = `<button class="letter" type="button" data-letter="">全部</button>`
-      + DICT_LETTERS.map((l) => `<button class="letter" type="button" data-letter="${l}">${l}</button>`).join('');
-  }
-  if (letters) {
-    letters.querySelectorAll('[data-letter]').forEach((b) => {
-      b.classList.toggle('on', b.getAttribute('data-letter') === dictUI.letter);
-    });
-  }
+  const item = q.items[q.i];
+  root.innerHTML = `<div class="review-wrap quiz-wrap">
+    <div class="review-top">
+      <span>第 ${q.i + 1} / ${q.items.length} 题</span>
+      <div class="progress"><i style="width:${Math.round((q.i / q.items.length) * 100)}%"></i></div>
+      <button class="link" type="button" id="quizExit">退出</button>
+    </div>
+    <div class="card quiz-card">
+      <div class="chip">选出正确的中文释义</div>
+      <div class="quiz-word">${esc(item.word)}</div>
+      <div class="quiz-opts">
+        ${item.options.map((o, i) => `<button class="quiz-opt" type="button" data-quiz-opt="${i}" data-correct="${o === item.answer ? 1 : 0}">${esc(o)}</button>`).join('')}
+      </div>
+    </div>
+    <p class="hint">答完自动跳到下一题</p>
+  </div>`;
 }
 
 /* ---------------- 统计 ---------------- */
@@ -1355,11 +1462,24 @@ function renderStats() {
         <span class="status known">已掌握 ${known}</span>
       </div>
     </div>`;
+  const stt = studyStats();
+  const stAcc = stt.acc === null ? '—' : stt.acc + '%';
+  $('#statsRoot').innerHTML += `
+    <div class="card" style="margin-top:16px">
+      <div class="card-head"><h3>背单词</h3><span class="muted">当前词书：${esc(state.study.book)}</span></div>
+      <div class="status-row">
+        <span>累计学习 <b>${stt.learned}</b></span>
+        <span>连续打卡 <b>${stt.streak}</b> 天</span>
+        <span>今日新词 <b>${stt.todayNew}</b></span>
+        <span>今日复习 <b>${stt.todayReview}</b></span>
+        <span>测验正确率 <b>${stAcc}</b></span>
+      </div>
+    </div>`;
 }
 
 /* ---------------- 导出 / 导入 / 分享 ---------------- */
 function exportJSON() {
-  const data = { version: 1, app: '拾词', exportedAt: new Date().toISOString(), entries: state.entries, history: state.history, settings: state.settings };
+  const data = { version: 1, app: '拾词', exportedAt: new Date().toISOString(), entries: state.entries, history: state.history, settings: state.settings, study: state.study };
   download(`拾词-备份-${todayKey()}.json`, JSON.stringify(data, null, 2), 'application/json');
   toast('备份文件已下载');
 }
@@ -1489,7 +1609,6 @@ function switchTab(name) {
   $$('.panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${name}`));
   if (name === 'book') renderBook();
   if (name === 'study') renderStudy();
-  if (name === 'dict') renderDict();
   if (name === 'review') { ui.session = null; renderReview(); }
   if (name === 'stats') renderStats();
   if (name === 'lookup' && !ui.result) renderWelcome();
@@ -1527,11 +1646,33 @@ function bindEvents() {
     if (bookBtn) { state.study.book = bookBtn.getAttribute('data-book'); saveState(); renderStudy(); return; }
     const goalBtn = e.target.closest('[data-goal]');
     if (goalBtn) { state.study.goal = Number(goalBtn.getAttribute('data-goal')); saveState(); renderStudy(); return; }
-    if (e.target.closest('#startStudyBtn')) { startStudy(); return; }
+
+    // 面板按钮
+    if (e.target.closest('#startStudyBtn')) { startStudy('mix'); return; }
+    if (e.target.closest('#startReviewOnlyBtn')) { startStudy('review'); return; }
+    if (e.target.closest('#reviewBadBtn')) { startStudy('bad'); return; }
+    if (e.target.closest('#startQuizBtn')) { startQuiz(); return; }
+    const bw = e.target.closest('[data-review-word]');
+    if (bw) {
+      ui.study = {
+        queue: [bw.getAttribute('data-review-word')], i: 0, flipped: false, mode: 'bad',
+        stats: { good: 0, fuzzy: 0, bad: 0 },
+      };
+      renderStudy();
+      return;
+    }
+
+    // 学习会话
     if (e.target.closest('#studyExit')) { ui.study = null; renderStudy(); return; }
+    if (e.target.closest('#studyAgainBtn')) { ui.study = null; startStudy('mix'); return; }
+    if (e.target.closest('#studyBackBtn')) { ui.study = null; renderStudy(); return; }
     if (e.target.closest('#studySpeak')) {
       const w = ui.study && ui.study.queue[ui.study.i];
       if (w) speak(w, youdaoAudio(w, 2));
+      return;
+    }
+    if (e.target.closest('#studyReveal')) {
+      if (ui.study) { ui.study.flipped = true; renderStudy(); }
       return;
     }
     if (e.target.closest('#studyAddBtn')) {
@@ -1551,36 +1692,31 @@ function bindEvents() {
     if (e.target.closest('#studyCard') && ui.study) {
       ui.study.flipped = !ui.study.flipped;
       renderStudy();
+      return;
     }
-  });
 
-  // 大辞典
-  $('#dictSearch').addEventListener('input', debounce(() => {
-    dictUI.q = $('#dictSearch').value;
-    dictUI.page = 0;
-    renderDict();
-  }, 160));
-  $('#dictTag').addEventListener('change', () => {
-    dictUI.tag = $('#dictTag').value;
-    dictUI.page = 0;
-    renderDict();
-  });
-  $('#letterRow').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-letter]');
-    if (!b) return;
-    dictUI.letter = b.getAttribute('data-letter');
-    dictUI.page = 0;
-    renderDict();
-  });
-  $('#dictPager').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-page]');
-    if (!b || b.disabled) return;
-    dictUI.page = Number(b.getAttribute('data-page'));
-    renderDict();
-  });
-  $('#dictList').addEventListener('click', (e) => {
-    const row = e.target.closest('[data-dict-word]');
-    if (row) doLookup(row.getAttribute('data-dict-word'));
+    // 测验
+    if (e.target.closest('#quizExit')) { ui.quiz = null; renderStudy(); return; }
+    if (e.target.closest('#quizAgainBtn')) { ui.quiz = null; startQuiz(); return; }
+    if (e.target.closest('#quizBackBtn')) { ui.quiz = null; renderStudy(); return; }
+    const opt = e.target.closest('[data-quiz-opt]');
+    if (opt && ui.quiz && !ui.quiz.locked) {
+      ui.quiz.locked = true;
+      const ok = opt.getAttribute('data-correct') === '1';
+      opt.classList.add(ok ? 'ok' : 'no');
+      if (!ok) {
+        const right = studyRoot.querySelector('.quiz-opt[data-correct="1"]');
+        if (right) right.classList.add('ok');
+      }
+      if (ok) ui.quiz.correct += 1;
+      const qref = ui.quiz;
+      setTimeout(() => {
+        qref.i += 1;
+        qref.locked = false;
+        if (qref.i >= qref.items.length) finishQuiz();
+        else renderStudy();
+      }, 650);
+    }
   });
 
   $('#themeBtn').addEventListener('click', cycleTheme);
@@ -1708,7 +1844,7 @@ function init() {
   if (!ui.result) renderWelcome();
 
   const hash = (location.hash || '').replace('#', '');
-  if (['lookup', 'book', 'study', 'review', 'dict', 'stats'].includes(hash)) switchTab(hash);
+  if (['lookup', 'book', 'study', 'review', 'stats'].includes(hash)) switchTab(hash);
 
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
 
