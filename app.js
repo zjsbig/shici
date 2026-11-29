@@ -120,7 +120,7 @@ function normalizeStudy(x) {
   const st = x && typeof x === 'object' ? x : {};
   return {
     book: typeof st.book === 'string' && STUDY_BOOKS.some((b) => b.key === st.book) ? st.book : '四级',
-    goal: [10, 20, 30, 50].includes(st.goal) ? st.goal : 20,
+    goal: Number.isFinite(st.goal) && st.goal >= 5 && st.goal <= 500 ? Math.round(st.goal) : 20,
     words: st.words && typeof st.words === 'object' ? st.words : {},
     day: typeof st.day === 'string' ? st.day : '',
     newToday: Number.isFinite(st.newToday) ? st.newToday : 0,
@@ -1441,6 +1441,10 @@ function renderStudy() {
       <div class="opts-row">
         <div class="opts-label">每日新词</div>
         <div class="goal-chips">${[10, 20, 30, 50].map((g) => `<button class="goal-chip ${g === st.goal ? 'on' : ''}" type="button" data-goal="${g}">${g} 个</button>`).join('')}</div>
+        <span class="goal-custom">
+          <input id="goalCustomInput" type="number" min="5" max="500" step="5" value="${st.goal}" aria-label="自定义每日新词数">
+          <button class="goal-apply" type="button" id="goalCustomSave">应用</button>
+        </span>
       </div>
     </div>
 
@@ -2477,6 +2481,13 @@ function bindEvents() {
     if (bookBtn) { state.study.book = bookBtn.getAttribute('data-book'); saveState(); renderStudy(); return; }
     const goalBtn = e.target.closest('[data-goal]');
     if (goalBtn) { state.study.goal = Number(goalBtn.getAttribute('data-goal')); saveState(); renderStudy(); return; }
+    if (e.target.closest('#goalCustomSave')) {
+      const inp = $('#goalCustomInput');
+      const v = inp ? Math.round(Number(inp.value)) : NaN;
+      if (!Number.isFinite(v) || v < 5 || v > 500) { toast('请输入 5–500 之间的数字'); return; }
+      state.study.goal = v; saveState(); renderStudy(); toast(`每日新词已设为 ${v} 个`);
+      return;
+    }
 
     // 面板按钮
     if (e.target.closest('#startStudyBtn')) { startStudy('mix'); return; }
@@ -2562,6 +2573,11 @@ function bindEvents() {
     if (e.key === 'Enter' && e.target && e.target.id === 'spellInput') {
       e.preventDefault();
       checkSpellAnswer(false);
+    }
+    if (e.key === 'Enter' && e.target && e.target.id === 'goalCustomInput') {
+      e.preventDefault();
+      const save = $('#goalCustomSave');
+      if (save) save.click();
     }
   });
 
