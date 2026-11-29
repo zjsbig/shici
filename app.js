@@ -186,8 +186,43 @@ function guessLemmas(word) {
   return [...new Set(out)].filter((x) => x.length >= 2);
 }
 
+// 编辑距离（允许相邻字母互换算 1 步，专治 supreior → superior 这类手滑）
+function editDistance(a, b) {
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > 2) return 9;
+  const dp = [];
+  for (let i = 0; i <= m; i++) dp.push(new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return dp[m][n];
+}
+
+// 本地词库里找最像的词：只接受差 1 步的，避免瞎推荐
+function findSuggestion(word) {
+  const dict = window.DICT || {};
+  const w = (word || '').toLowerCase().trim();
+  if (!/^[a-z][a-z'-]{2,}$/.test(w)) return '';
+  let best = '', bestD = 9;
+  for (const k in dict) {
+    if (k[0] !== w[0]) continue;
+    if (Math.abs(k.length - w.length) > 2) continue;
+    const d = editDistance(w, k);
+    if (d < bestD) { bestD = d; best = k; if (d === 1) break; }
+  }
+  return bestD <= 1 ? best : '';
+}
+
 function posLabel(p) {
-  if (!p) return '释义';
+  if (!p) return '译';
   return POS_ZH[p] || POS_ZH[p.toLowerCase()] || p.toUpperCase();
 }
 
@@ -281,6 +316,32 @@ function findEntryByText(text) {
   return state.entries.find((e) => e.text.trim().toLowerCase() === k);
 }
 
+// 词库释义改版后，把生词本里已有单词的旧释义刷新成新的精简版
+function refreshSavedSenses() {
+  let changed = false;
+  for (const e of state.entries || []) {
+    if (e.type !== 'word') continue;
+    let local = getLocal(e.text);
+    if (!local) {
+      for (const cand of guessLemmas(e.text)) {
+        const l = getLocal(cand);
+        if (l) { local = l; break; }
+      }
+    }
+    if (!local) continue;
+    const senses = local.senses.slice(0, 3).map((s) => ({ pos: s.pos, m: s.m }));
+    const zh = sensesToZh(senses);
+    if (JSON.stringify(e.senses || []) !== JSON.stringify(senses) || e.zh !== zh) {
+      e.senses = senses;
+      e.zh = zh;
+      if (local.tags && local.tags.length) e.exams = local.tags;
+      if (local.forms && local.forms.length) e.forms = local.forms;
+      changed = true;
+    }
+  }
+  if (changed) saveState();
+}
+
 function pushHistory(q) {
   state.history = state.history.filter((h) => h.q.toLowerCase() !== q.toLowerCase());
   state.history.unshift({ q, at: Date.now() });
@@ -310,7 +371,7 @@ function buildWordResult(q, word, local, extra = {}, opts = {}) {
     defs: (d && d.defs) || [],
     examples: (d && d.examples) || [],
     audio: (d && d.audio) || '',
-    altZh: local && onlineZh && !merged.some((s) => s.m.includes(onlineZh) || onlineZh.includes(s.m)) ? onlineZh : '',
+    altZh: !local && onlineZh && !merged.some((s) => s.m.includes(onlineZh) || onlineZh.includes(s.m)) ? onlineZh : '',
     source: local ? 'local' : 'online',
     lemma: opts.lemma || '',
     pending: !!opts.pending,
@@ -364,18 +425,31 @@ async function doLookup(q) {
     }
 
     // 2) 本地没有：用缓存，或者在线查
-    if (cached) { done(cached); return; }
+    if (cached) {
+      // 老缓存里可能没有拼写建议，补一下
+      if (!cached.suggestion && !cached.defs?.length) cached.suggestion = findSuggestion(word);
+      done(cached);
+      return;
+    }
     renderResult({ loading: true });
     try {
       const [d, t] = await Promise.allSettled([fetchDictApi(word), fetchTranslate(word)]);
       const dict = d.status === 'fulfilled' ? d.value : null;
       const trans = t.status === 'fulfilled' ? t.value : null;
-      if (!dict && !trans) throw new Error('网络有点慢，稍后再试或换个拼写');
+      if (!dict && !trans) {
+        renderResult({ error: '这个词没查到，网络也可能有点慢。', query: q, suggestion: findSuggestion(word) });
+        return;
+      }
       const r = buildWordResult(q, word, null, { dict, trans });
+      if (!dict) {
+        // 词典都查不到，多半是拼写错了，给个本地词库里的相近词
+        r.suggestion = findSuggestion(word);
+        if (!r.suggestion) r.note = '词库里没有这个词，英文词典也没收录，检查一下拼写？';
+      }
       done(r);
       cachePut(q, r);
     } catch (e) {
-      renderResult({ error: (e && e.message) || '查询失败，稍后再试', query: q });
+      renderResult({ error: (e && e.message) || '查询失败，稍后再试', query: q, suggestion: findSuggestion(word) });
     }
     return;
   }
@@ -408,12 +482,22 @@ function renderResult(r) {
   }
   if (r.error) {
     el.innerHTML = `<div class="card"><p class="error-box">${esc(r.error)}</p>
+      ${suggestHtml(r)}
       <p class="hint">“${esc(r.query || '')}” 没查成功。检查网络，或者换个拼写再试。</p></div>`;
+    bindResultEvents(r);
     return;
   }
   const saved = findEntryByText(r.text);
   if (r.type === 'sentence') renderSentenceResult(r, saved);
   else renderWordResult(r, saved);
+}
+
+function suggestHtml(r) {
+  const s = r.suggestion;
+  if (!s) return '';
+  const typed = r.text || r.query || '';
+  return `<div class="suggest-box">🔍 没查到「${esc(typed)}」这个词，是不是想查
+    <button class="link suggest-word" type="button" data-lookup-word="${esc(s)}">${esc(s)}</button>？</div>`;
 }
 
 function renderWordResult(r, saved) {
@@ -463,6 +547,8 @@ function renderWordResult(r, saved) {
       </div>
     </div>
 
+    ${suggestHtml(r)}
+
     <div class="section">
       <div class="section-label">释义</div>
       ${sensesHtml}
@@ -511,6 +597,8 @@ function bindResultEvents(r) {
   if (uk) uk.addEventListener('click', () => speak(r.word || r.text, youdaoAudio(r.word || r.text, 1)));
   const goto = el.querySelector('[data-goto]');
   if (goto) goto.addEventListener('click', () => switchTab('book'));
+  const sug = el.querySelector('[data-lookup-word]');
+  if (sug) sug.addEventListener('click', () => doLookup(sug.getAttribute('data-lookup-word')));
   const saveBtn = $('#saveBtn');
   if (saveBtn) saveBtn.addEventListener('click', () => saveCurrent(r));
   el.querySelectorAll('[data-ex-tr]').forEach((btn) => {
@@ -1168,6 +1256,7 @@ function init() {
   if (qi) qi.placeholder = '输入单词或句子，回车查询；' + KBD_SAVE + ' 直接收藏';
   renderRecent();
   updateBadges();
+  refreshSavedSenses();
 
   const hash = (location.hash || '').replace('#', '');
   if (['lookup', 'book', 'review', 'stats'].includes(hash)) switchTab(hash);
