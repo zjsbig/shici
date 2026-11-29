@@ -608,6 +608,48 @@ input[type="text"], input[type="search"], select, textarea { border-radius: 5px;
   .study-hero { flex-direction: column; align-items: flex-start; }
 }
 
+/* ---------- 背单词 v2：计划 / 统计 / 测验 ---------- */
+.plan-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+.study-hero .hint { margin-top: 12px; }
+.study-stats { padding: 24px 28px; }
+.stat-row { display: flex; gap: 36px; flex-wrap: wrap; margin: 6px 0 18px; }
+.stat-mini b { display: block; font-family: var(--serif); font-size: 28px; font-weight: 600; line-height: 1.15; }
+.stat-mini span { font-size: 11.5px; color: var(--muted); letter-spacing: .12em; }
+.week-row { display: flex; gap: 28px; align-items: flex-end; flex-wrap: wrap; }
+.week-bars { display: flex; gap: 10px; align-items: flex-end; height: 84px; flex: 1; min-width: 220px; }
+.wb { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 6px; }
+.wb i { display: block; width: min(26px, 70%); border-radius: 2px 2px 0 0; background: linear-gradient(180deg, var(--accent), rgba(163, 59, 43, .5)); opacity: .85; }
+.wb span { font-size: 10.5px; color: var(--muted); }
+.heat { min-width: 186px; }
+.heat-title { font-size: 10.5px; letter-spacing: .2em; color: var(--muted); margin-bottom: 8px; }
+.heat-grid { display: grid; grid-template-columns: repeat(10, 14px); gap: 4px; }
+.hc { width: 14px; height: 14px; border-radius: 2px; background: var(--surface-2); border: 1px solid var(--line-2); }
+.hc.lv1 { background: rgba(163, 59, 43, .18); border-color: transparent; }
+.hc.lv2 { background: rgba(163, 59, 43, .45); border-color: transparent; }
+.hc.lv3 { background: var(--accent); border-color: transparent; }
+.study-bad { padding: 22px 26px; }
+.bad-count { margin-left: 8px; color: var(--muted); font-size: 11px; letter-spacing: .04em; }
+.bad-words { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 14px; }
+.bad-chip { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 7px 12px; }
+.bad-chip b { font-family: var(--display); font-size: 14px; font-weight: 600; }
+.bad-chip span { font-size: 10.5px; color: var(--muted); }
+.bad-chip:hover { border-color: rgba(163, 59, 43, .4); }
+.reveal-btn { margin-top: 4px; font-size: 13px; letter-spacing: .14em; padding: 8px 20px; }
+.grade-inline { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; width: 100%; max-width: 420px; }
+.grade-inline .btn { padding: 10px 8px; font-size: 13.5px; border: 1px solid var(--line); background: var(--surface); border-radius: 4px; }
+.grade-inline .g-bad { color: var(--danger); }
+.grade-inline .g-fuzzy { color: var(--warn); }
+.grade-inline .g-good { background: var(--ink); color: var(--page); border-color: var(--ink); }
+.flash-stage { font-size: 11.5px; color: var(--muted); letter-spacing: .06em; }
+.quiz-wrap { max-width: 620px; }
+.quiz-card { padding: 36px 38px; text-align: center; }
+.quiz-word { font-family: var(--display); font-size: 42px; font-weight: 600; margin: 16px 0 24px; }
+.quiz-opts { display: grid; gap: 10px; text-align: left; }
+.quiz-opt { border: 1px solid var(--line); background: var(--surface); border-radius: 4px; padding: 13px 16px; font-size: 14.5px; color: var(--ink-2); transition: all .15s ease; }
+.quiz-opt:hover { border-color: rgba(163, 59, 43, .4); color: var(--ink); }
+.quiz-opt.ok { border-color: rgba(76, 122, 61, .55); background: rgba(76, 122, 61, .08); color: var(--good); }
+.quiz-opt.no { border-color: rgba(163, 59, 43, .55); background: rgba(163, 59, 43, .07); color: var(--danger); }
+
 /* ---------- 响应式收尾 ---------- */
 @media (max-width: 520px) {
   .app { padding: 0 16px 48px; }
