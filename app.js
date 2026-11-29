@@ -9,6 +9,8 @@ const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const DAY = 86400000;
 const STORE_KEY = 'shici.v1';
 const INTERVALS = [0, 1, 3, 7, 15, 30]; // 阶段 0..5，下次间隔（天）
+const IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+const KBD_SAVE = IS_MAC ? '⌘S' : 'Ctrl+S';
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -28,6 +30,8 @@ const ICONS = {
 };
 
 const POS_ZH = {
+  n: '名词', v: '动词', vt: '动词', vi: '动词', adj: '形容词', a: '形容词', adv: '副词', ad: '副词',
+  prep: '介词', conj: '连词', pron: '代词', num: '数词', art: '冠词', int: '感叹词', aux: '助动词', abbr: '缩写',
   noun: '名词', verb: '动词', adjective: '形容词', adverb: '副词', pronoun: '代词', preposition: '介词',
   conjunction: '连词', interjection: '感叹词', numeral: '数词', article: '冠词', determiner: '限定词',
   'proper noun': '专有名词', exclamation: '感叹词', abbreviation: '缩写', auxiliary: '助动词',
@@ -57,6 +61,32 @@ const saveState = () => {
   catch (e) { toast('保存失败：浏览器存储空间不足'); }
   updateBadges();
 };
+
+/* ---------------- 查询缓存：重复查同一个词直接秒开 ---------------- */
+const QCACHE_KEY = 'shici.qcache.v1';
+let qcache = loadQCache();
+function loadQCache() {
+  try {
+    const o = JSON.parse(localStorage.getItem(QCACHE_KEY) || '{}');
+    return o && typeof o === 'object' ? o : {};
+  } catch (e) { return {}; }
+}
+function cacheGet(q) {
+  const k = q.trim().toLowerCase();
+  const c = qcache[k];
+  if (!c) return null;
+  if (Date.now() - c.at > 30 * DAY) { delete qcache[k]; return null; }
+  return c.data;
+}
+function cachePut(q, data) {
+  const k = q.trim().toLowerCase();
+  qcache[k] = { at: Date.now(), data };
+  const keys = Object.keys(qcache);
+  if (keys.length > 400) {
+    keys.sort((a, b) => qcache[a].at - qcache[b].at).slice(0, keys.length - 400).forEach((x) => delete qcache[x]);
+  }
+  try { localStorage.setItem(QCACHE_KEY, JSON.stringify(qcache)); } catch (e) { /* 满了就算了 */ }
+}
 
 /* ---------------- 通用 UI ---------------- */
 let toastTimer = null;
@@ -134,7 +164,58 @@ function getLocal(word) {
   const dict = window.DICT || {};
   const v = dict[word.trim().toLowerCase()];
   if (!v) return null;
-  return { word: v[0], phonetic: v[1], meaning: v[2], exam: v[3] };
+  return {
+    word: v[0],
+    phonetic: v[1] || '',
+    senses: (v[2] || []).map(([pos, m]) => ({ pos, m })),
+    tags: v[3] || [],
+    forms: v[4] || [],
+  };
+}
+
+// 常见词形还原：apples → apple，running → run(ning)，studied → study
+function guessLemmas(word) {
+  const w = word.toLowerCase();
+  const out = [];
+  if (w.endsWith('ies')) out.push(w.slice(0, -3) + 'y');
+  if (w.endsWith('ied')) out.push(w.slice(0, -3) + 'y');
+  if (w.endsWith('es')) out.push(w.slice(0, -2));
+  if (w.endsWith('ed')) out.push(w.slice(0, -2), w.slice(0, -1));
+  if (w.endsWith('ing')) out.push(w.slice(0, -3), w.slice(0, -3) + 'e');
+  if (w.endsWith('s')) out.push(w.slice(0, -1));
+  return [...new Set(out)].filter((x) => x.length >= 2);
+}
+
+function posLabel(p) {
+  if (!p) return '释义';
+  return POS_ZH[p] || POS_ZH[p.toLowerCase()] || p.toUpperCase();
+}
+
+function sensesToZh(senses) {
+  return (senses || []).map((s) => (s.pos ? s.pos + '. ' : '') + s.m).join('；');
+}
+
+function firstSenseText(e) {
+  if (e.senses && e.senses.length) return e.senses[0].m;
+  return e.zh || '';
+}
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// 在例句里标出查的那个词（含常见变形）
+function highlightWord(text, word) {
+  const w = (word || '').trim();
+  if (!w) return esc(text);
+  const parts = w.split(/\s+/).filter(Boolean).map(escapeRe);
+  if (!parts.length) return esc(text);
+  const re = new RegExp('\\b(' + parts.join('\\s+') + '(?:s|es|ed|d|ing)?)\\b', 'gi');
+  return esc(text).replace(re, '<mark class="hl">$1</mark>');
+}
+
+function youdaoAudio(word, type) {
+  return 'https://dict.youdao.com/dictvoice?audio=' + encodeURIComponent(word) + '&type=' + type;
 }
 
 function classify(q) {
@@ -183,9 +264,11 @@ async function fetchDictApi(word) {
       if (p.audio && !out.audio) out.audio = p.audio;
     }
     for (const m of entry.meanings || []) {
-      for (const d of (m.definitions || []).slice(0, 2)) {
+      for (const d of m.definitions || []) {
         if (out.defs.length < 4 && d.definition) out.defs.push({ pos: m.partOfSpeech || '', text: d.definition });
-        if (d.example && out.examples.length < 3) out.examples.push({ en: d.example });
+        if (d.example && out.examples.length < 3 && !out.examples.some((x) => x.en === d.example)) {
+          out.examples.push({ en: d.example });
+        }
       }
     }
   }
@@ -206,55 +289,113 @@ function pushHistory(q) {
   renderRecent();
 }
 
+function buildWordResult(q, word, local, extra = {}, opts = {}) {
+  const d = extra.dict || null;
+  const t = extra.trans || null;
+  const senses = local ? local.senses.map((s) => ({ pos: s.pos, m: s.m })) : [];
+  const onlineZh = t ? (t.text || '') : '';
+  if (!local && onlineZh) {
+    const firstPos = d && d.defs && d.defs[0] ? d.defs[0].pos : '';
+    senses.push({ pos: firstPos || '', m: onlineZh });
+  }
+  const merged = senses.slice(0, 8);
+  return {
+    type: 'word',
+    text: q,
+    word,
+    phonetic: (local && local.phonetic) || (d && d.phonetic) || '',
+    senses: merged,
+    tags: (local && local.tags) || [],
+    forms: (local && local.forms) || [],
+    defs: (d && d.defs) || [],
+    examples: (d && d.examples) || [],
+    audio: (d && d.audio) || '',
+    altZh: local && onlineZh && !merged.some((s) => s.m.includes(onlineZh) || onlineZh.includes(s.m)) ? onlineZh : '',
+    source: local ? 'local' : 'online',
+    lemma: opts.lemma || '',
+    pending: !!opts.pending,
+    note: opts.note || '',
+  };
+}
+
 async function doLookup(q) {
   q = q.trim();
   if (!q) return;
   ui.lastQuery = q;
   $('#q').value = q;
   switchTab('lookup');
-  renderResult({ loading: true });
   const type = classify(q);
+  const cached = cacheGet(q);
+  const show = (r) => { ui.result = r; renderResult(r); };
+  const done = (r) => { show(r); pushHistory(q); };
 
-  try {
-    let r;
-    if (type === 'word') {
-      const word = q.replace(/[^A-Za-z'’\- ]+$/g, '').trim();
-      const local = getLocal(word);
-      const [dict, trans] = await Promise.all([
-        fetchDictApi(word).catch(() => null),
-        fetchTranslate(word).catch((e) => e),
-      ]);
-      const onlineZh = trans instanceof Error ? '' : trans.text;
-      const localCovers = local && onlineZh && (local.meaning.includes(onlineZh) || onlineZh.includes(local.meaning.replace(/^[a-z]+\.\s*/i, '')));
-      const altZh = local && onlineZh && onlineZh !== local.meaning && !localCovers ? onlineZh : '';
-      const zh = local ? local.meaning : onlineZh;
-      if (!zh && !(dict && dict.defs.length)) {
-        throw trans instanceof Error ? trans : new Error('没查到释义，检查一下拼写？');
+  if (type === 'word') {
+    const word = q.replace(/[^A-Za-z'’\- ]+$/g, '').trim();
+
+    // 1) 本地词库先出结果（包括 apples → apple 这种变形）
+    let local = getLocal(word);
+    let lemma = '';
+    if (!local) {
+      for (const cand of guessLemmas(word)) {
+        const l = getLocal(cand);
+        if (l) { local = l; lemma = cand; break; }
       }
-      r = {
-        type: 'word',
-        text: q,
-        word,
-        phonetic: (local && local.phonetic) || (dict && dict.phonetic) || '',
-        zh: zh || '',
-        altZh,
-        exam: (local && local.exam) || '',
-        defs: (dict && dict.defs) || [],
-        examples: (dict && dict.examples) || [],
-        audio: (dict && dict.audio) || '',
-        source: local ? 'local' : 'online',
-        note: !zh && dict && dict.defs.length ? '中文翻译暂时没加载出来，可以先看英文释义。' : '',
-      };
-    } else {
-      if (q.length > 480) throw new Error('句子太长了，先分成两三句再查吧');
-      const trans = await fetchTranslate(q);
-      r = { type: 'sentence', text: q, zh: trans.text, altZh: (trans.alt || [])[0] || '', defs: [], examples: [], audio: '' };
     }
-    ui.result = r;
-    renderResult(r);
-    pushHistory(q);
+
+    if (local) {
+      const quick = buildWordResult(q, word, local, {}, { pending: true, lemma });
+      done(quick); // 立即渲染，不用等网络
+      const [d, t] = await Promise.allSettled([fetchDictApi(local.word || word), fetchTranslate(word)]);
+      const extra = {
+        dict: d.status === 'fulfilled' ? d.value : null,
+        trans: t.status === 'fulfilled' ? t.value : null,
+      };
+      // 在线补充渲染前，保住用户可能已经输入的笔记和标签
+      const keepNote = $('#noteInput')?.value || '';
+      const keepTags = $('#tagsInput')?.value || '';
+      const full = buildWordResult(q, word, local, extra, { lemma });
+      show(full);
+      if (keepNote || keepTags) {
+        const ni = $('#noteInput'); if (ni && keepNote) ni.value = keepNote;
+        const ti = $('#tagsInput'); if (ti && keepTags) ti.value = keepTags;
+      }
+      cachePut(q, full);
+      return;
+    }
+
+    // 2) 本地没有：用缓存，或者在线查
+    if (cached) { done(cached); return; }
+    renderResult({ loading: true });
+    try {
+      const [d, t] = await Promise.allSettled([fetchDictApi(word), fetchTranslate(word)]);
+      const dict = d.status === 'fulfilled' ? d.value : null;
+      const trans = t.status === 'fulfilled' ? t.value : null;
+      if (!dict && !trans) throw new Error('网络有点慢，稍后再试或换个拼写');
+      const r = buildWordResult(q, word, null, { dict, trans });
+      done(r);
+      cachePut(q, r);
+    } catch (e) {
+      renderResult({ error: (e && e.message) || '查询失败，稍后再试', query: q });
+    }
+    return;
+  }
+
+  // 句子
+  if (cached) { done(cached); return; }
+  renderResult({ loading: true });
+  try {
+    if (q.length > 480) throw new Error('句子太长了，先分成两三句再查吧');
+    const trans = await fetchTranslate(q);
+    let altZh = (trans.alt || [])[0] || '';
+    if (altZh && (trans.text.includes(altZh) || altZh.includes(trans.text))) altZh = '';
+    const r = {
+      type: 'sentence', text: q, zh: trans.text, altZh,
+      senses: [], defs: [], examples: [], audio: '', source: 'online',
+    };
+    done(r);
+    cachePut(q, r);
   } catch (e) {
-    renderResult({ error: (e && e.message) || '查询失败，稍后再试', query: q });
+    renderResult({ error: (e && e.message) || '翻译失败，稍后再试', query: q });
   }
 }
 
@@ -270,21 +411,33 @@ function renderResult(r) {
       <p class="hint">“${esc(r.query || '')}” 没查成功。检查网络，或者换个拼写再试。</p></div>`;
     return;
   }
-
   const saved = findEntryByText(r.text);
-  const exam = examLabel(r.exam);
+  if (r.type === 'sentence') renderSentenceResult(r, saved);
+  else renderWordResult(r, saved);
+}
+
+function renderWordResult(r, saved) {
+  const el = $('#result');
   const chips = [
-    exam ? `<span class="chip exam">${esc(exam)}</span>` : '',
-    r.type === 'sentence' ? '<span class="chip st-sentence">句子</span>' : '',
+    (r.tags || []).map((t) => `<span class="chip exam">${esc(t)}</span>`).join(''),
+    r.lemma ? `<span class="chip">原形 ${esc(r.lemma)}</span>` : '',
     r.source === 'local' ? '<span class="chip">本地词库</span>' : '<span class="chip">在线翻译</span>',
   ].join('');
 
-  const defsHtml = r.defs.length
-    ? `<div class="section"><div class="section-label">英文释义</div><ul class="defs">${r.defs.map((d) => `<li>${d.pos ? `<span class="pos">${esc(POS_ZH[d.pos] || d.pos)}</span>` : ''}<span>${esc(d.text)}</span></li>`).join('')}</ul></div>`
+  const sensesHtml = (r.senses || []).length
+    ? `<ol class="sense-list">${r.senses.map((s) => `<li><span class="pos-pill">${esc(posLabel(s.pos))}</span><span class="sense-text">${esc(s.m)}</span></li>`).join('')}</ol>`
+    : '<p class="hint">暂时没有中文释义，可以先看下面的英文解释。</p>';
+
+  const formsHtml = (r.forms || []).length
+    ? `<div class="forms"><span class="forms-label">变形</span>${r.forms.map((f) => `<span class="form-chip">${esc(f)}</span>`).join('')}</div>`
     : '';
 
-  const exHtml = r.examples.length
-    ? `<div class="section"><div class="section-label">例句</div><div class="examples">${r.examples.map((x) => `<div class="example"><div class="en">${esc(x.en)}</div>${x.zh ? `<div class="ex-zh">${esc(x.zh)}</div>` : ''}</div>`).join('')}</div></div>`
+  const defsHtml = (r.defs || []).length
+    ? `<details class="fold"><summary>英文释义 · ${r.defs.length} 条</summary><ul class="defs">${r.defs.map((d) => `<li>${d.pos ? `<span class="pos">${esc(posLabel(d.pos))}</span>` : ''}<span>${esc(d.text)}</span></li>`).join('')}</ul></details>`
+    : '';
+
+  const exHtml = (r.examples || []).length
+    ? `<div class="section"><div class="section-label">例句 <span class="label-note">点「译」看中文</span></div><div class="examples">${r.examples.map((x, i) => `<div class="example"><div class="en">${highlightWord(x.en, r.word)}</div><div class="ex-zh" ${x.zh ? '' : 'hidden'} data-exzh="${i}">${esc(x.zh || '')}</div><button class="ex-tr" type="button" data-ex-tr="${i}">译</button></div>`).join('')}</div></div>`
     : '';
 
   const saveHtml = saved
@@ -292,47 +445,113 @@ function renderResult(r) {
     : `<div class="save-row">
         <input id="noteInput" type="text" placeholder="写点笔记（可选）：联想、易混词、自己的例句…">
         <input id="tagsInput" type="text" placeholder="标签，逗号分隔（可选）">
-        <button class="btn primary" id="saveBtn" type="button">收进生词本</button>
+        <button class="btn primary" id="saveBtn" type="button">收进生词本 <kbd class="kbd">${KBD_SAVE}</kbd></button>
       </div>`;
 
-  el.innerHTML = `<article class="card result-card">
+  el.innerHTML = `<article class="card result-card word-card">
     <div class="word-head">
-      <div>
+      <div class="word-title">
         <div class="wordline">
-          <h2 class="headword ${r.type === 'sentence' ? 'sentence' : ''}">${esc(r.text)}</h2>
+          <h2 class="headword">${esc(r.text)}</h2>
           ${r.phonetic ? `<span class="phonetic">/${esc(r.phonetic)}/</span>` : ''}
-          <button class="icon-btn sm" type="button" data-speak title="朗读" aria-label="朗读">${ICONS.speaker}</button>
+          <span class="speak-group">
+            <button class="speak-btn" type="button" data-speak-us title="美式发音">美</button>
+            <button class="speak-btn" type="button" data-speak-uk title="英式发音">英</button>
+          </span>
         </div>
         <div class="meta">${chips}</div>
       </div>
     </div>
-    ${r.zh ? `<div class="section"><div class="section-label">中文释义</div><div class="zh ${r.type === 'sentence' ? 'sentence' : ''}">${esc(r.zh)}</div>
-      ${r.altZh ? `<div class="alt">另一个译法：${esc(r.altZh)}</div>` : ''}</div>` : ''}
-    ${r.note ? `<p class="hint">${esc(r.note)}</p>` : ''}
+
+    <div class="section">
+      <div class="section-label">释义</div>
+      ${sensesHtml}
+      ${formsHtml}
+      ${r.altZh ? `<div class="alt">在线参考译法：${esc(r.altZh)}</div>` : ''}
+    </div>
+
     ${defsHtml}
     ${exHtml}
+    ${r.pending ? '<p class="pending-hint">本地释义已出，正在补充在线例句…</p>' : ''}
+    ${r.note ? `<p class="hint">${esc(r.note)}</p>` : ''}
+
     <div class="save-box">${saveHtml}</div>
   </article>`;
 
-  const speakBtn = el.querySelector('[data-speak]');
-  if (speakBtn) speakBtn.addEventListener('click', () => speak(r.text, r.audio));
+  bindResultEvents(r);
+}
+
+function renderSentenceResult(r, saved) {
+  const el = $('#result');
+  const saveHtml = saved
+    ? `<div class="saved-note">✅ 已经在生词本里了 <button class="link" type="button" data-goto="book">去看看</button></div>`
+    : `<div class="save-row">
+        <input id="noteInput" type="text" placeholder="写点笔记（可选）">
+        <input id="tagsInput" type="text" placeholder="标签，逗号分隔（可选）">
+        <button class="btn primary" id="saveBtn" type="button">收进生词本 <kbd class="kbd">${KBD_SAVE}</kbd></button>
+      </div>`;
+  el.innerHTML = `<article class="card result-card sentence-card">
+    <div class="meta"><span class="chip st-sentence">句子</span><span class="chip">在线翻译</span></div>
+    <div class="sentence-en">${esc(r.text)}</div>
+    <div class="section">
+      <div class="section-label">中文翻译</div>
+      <div class="zh sentence">${esc(r.zh || '')}</div>
+      ${r.altZh ? `<div class="alt">另一个译法：${esc(r.altZh)}</div>` : ''}
+    </div>
+    <div class="save-box">${saveHtml}</div>
+  </article>`;
+  bindResultEvents(r);
+}
+
+function bindResultEvents(r) {
+  const el = $('#result');
+  const us = el.querySelector('[data-speak-us]');
+  const uk = el.querySelector('[data-speak-uk]');
+  if (us) us.addEventListener('click', () => speak(r.word || r.text, youdaoAudio(r.word || r.text, 2)));
+  if (uk) uk.addEventListener('click', () => speak(r.word || r.text, youdaoAudio(r.word || r.text, 1)));
   const goto = el.querySelector('[data-goto]');
   if (goto) goto.addEventListener('click', () => switchTab('book'));
   const saveBtn = $('#saveBtn');
   if (saveBtn) saveBtn.addEventListener('click', () => saveCurrent(r));
+  el.querySelectorAll('[data-ex-tr]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const i = Number(btn.dataset.exTr);
+      const x = r.examples && r.examples[i];
+      if (!x || x.zh) return;
+      btn.disabled = true;
+      btn.textContent = '…';
+      try {
+        const t = await fetchTranslate(x.en);
+        x.zh = t.text;
+        const box = el.querySelector(`[data-exzh="${i}"]`);
+        if (box) { box.textContent = t.text; box.hidden = false; }
+        if (ui.result) cachePut(ui.lastQuery || r.text, ui.result);
+      } catch (e) {
+        toast('这句没译出来，稍后再试');
+      }
+      btn.textContent = '译';
+      btn.disabled = false;
+    });
+  });
 }
 
 function saveCurrent(r) {
+  if (!r || r.type === undefined) return;
   if (findEntryByText(r.text)) { toast('这个词已经在生词本里了'); return; }
   const note = ($('#noteInput')?.value || '').trim();
   const tags = ($('#tagsInput')?.value || '').split(/[,，;；\s]+/).map((s) => s.trim()).filter(Boolean).slice(0, 8);
+  const senses = (r.senses || []).map((s) => ({ pos: s.pos || '', m: s.m || '' })).filter((s) => s.m);
+  const zh = r.type === 'sentence' ? (r.zh || '') : (senses.length ? sensesToZh(senses) : (r.zh || ''));
   const entry = {
     id: uid(),
     type: r.type,
     text: r.text,
-    zh: r.zh || '',
+    zh,
+    senses,
     phonetic: r.phonetic || '',
-    exam: r.exam || '',
+    exams: r.tags || [],
+    exam: (r.tags && r.tags[0]) || '',
+    forms: r.forms || [],
     defs: r.defs || [],
     examples: r.examples || [],
     audio: r.audio || '',
@@ -399,14 +618,20 @@ function renderBook() {
 
   box.innerHTML = list.map((e) => {
     const tags = (e.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('');
+    const examTags = (e.exams && e.exams.length ? e.exams : (e.exam ? [examLabel(e.exam)] : []))
+      .map((t) => `<span class="chip exam">${esc(examLabel(t))}</span>`).join('');
+    const zhText = e.senses && e.senses.length ? e.senses.map((s) => s.m).join('；') : (e.zh || '');
+    const senseLine = e.senses && e.senses.length
+      ? `<ol class="sense-list compact">${e.senses.map((s) => `<li><span class="pos-pill">${esc(posLabel(s.pos))}</span><span class="sense-text">${esc(s.m)}</span></li>`).join('')}</ol>`
+      : '';
     return `<div class="row ${ui.openRow === e.id ? 'open' : ''}" data-id="${e.id}">
       <div class="row-main" data-act="toggle">
         <button class="star-btn ${e.starred ? 'on' : ''}" type="button" data-act="star" aria-label="收藏" title="收藏">${e.starred ? '★' : '☆'}</button>
         <div class="row-body">
           <div><span class="row-word">${esc(e.text)}</span>${e.phonetic ? `<span class="row-ph">/${esc(e.phonetic)}/</span>` : ''}</div>
-          <div class="row-zh">${esc(e.zh || '')}</div>
+          <div class="row-zh">${esc(zhText)}</div>
           <div class="row-meta">
-            ${e.exam ? `<span class="chip exam">${esc(examLabel(e.exam))}</span>` : ''}
+            ${examTags}
             ${tags}
             <span class="status ${e.status}">${STATUS_LABEL[e.status] || '新词'}</span>
             <span style="font-size:12px;color:var(--muted)">${shortDate(e.createdAt)}</span>
@@ -418,8 +643,9 @@ function renderBook() {
         </div>
       </div>
       <div class="row-detail" ${ui.openRow === e.id ? '' : 'hidden'}>
-        <div class="detail-line">${esc(e.zh || '（暂无释义）')}</div>
-        ${e.examples && e.examples.length ? `<div class="detail-line" style="color:var(--muted)">例：${esc(e.examples[0].en)}</div>` : ''}
+        ${senseLine || `<div class="detail-line">${esc(e.zh || '（暂无释义）')}</div>`}
+        ${e.forms && e.forms.length ? `<div class="forms"><span class="forms-label">变形</span>${e.forms.map((f) => `<span class="form-chip">${esc(f)}</span>`).join('')}</div>` : ''}
+        ${e.examples && e.examples.length ? `<div class="detail-line" style="color:var(--muted)">例：${highlightWord(e.examples[0].en, e.text)}</div>` : ''}
         <div class="detail-grid">
           <label>笔记<textarea data-field="note" placeholder="联想、易混词、自己的例句…">${esc(e.note || '')}</textarea></label>
           <label>标签<input type="text" data-field="tags" value="${esc((e.tags || []).join(', '))}" placeholder="用逗号分隔"></label>
@@ -525,7 +751,9 @@ function renderReview() {
             <div class="flash-hint">点击卡片看释义</div>
           </div>
           <div class="face back">
-            <div class="flash-zh">${esc(e.zh || '（暂无释义）')}</div>
+            ${e.senses && e.senses.length
+              ? `<ol class="sense-list center">${e.senses.map((s) => `<li><span class="pos-pill">${esc(posLabel(s.pos))}</span><span class="sense-text">${esc(s.m)}</span></li>`).join('')}</ol>`
+              : `<div class="flash-zh">${esc(e.zh || '（暂无释义）')}</div>`}
             ${e.note ? `<div class="flash-note">${esc(e.note)}</div>` : ''}
             <div class="flash-hint">选一个：忘了 / 模糊 / 记住了</div>
           </div>
@@ -712,8 +940,11 @@ function normalizeEntry(raw) {
     type: raw.type === 'sentence' ? 'sentence' : 'word',
     text: String(raw.text || '').slice(0, 500),
     zh: String(raw.zh || ''),
+    senses: Array.isArray(raw.senses) ? raw.senses.filter((s) => s && s.m).map((s) => ({ pos: String(s.pos || ''), m: String(s.m) })).slice(0, 8) : [],
     phonetic: String(raw.phonetic || ''),
     exam: String(raw.exam || ''),
+    exams: Array.isArray(raw.exams) ? raw.exams.map(String).slice(0, 6) : [],
+    forms: Array.isArray(raw.forms) ? raw.forms.map(String).slice(0, 6) : [],
     defs: Array.isArray(raw.defs) ? raw.defs.slice(0, 8) : [],
     examples: Array.isArray(raw.examples) ? raw.examples.slice(0, 5) : [],
     audio: String(raw.audio || ''),
@@ -895,6 +1126,16 @@ function bindEvents() {
 
   document.addEventListener('keydown', (e) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+
+    // ⌘S / Ctrl+S：直接把当前查到的词收进生词本
+    if ((e.metaKey || e.ctrlKey) && (e.key === 's' || e.key === 'S')) {
+      if (ui.tab === 'lookup' && ui.result && !ui.result.loading && !ui.result.error) {
+        e.preventDefault();
+        saveCurrent(ui.result);
+        return;
+      }
+    }
+
     if (e.key === '/' && !typing) {
       e.preventDefault();
       $('#q').focus();
@@ -923,6 +1164,8 @@ function init() {
   inited = true;
   applyTheme();
   bindEvents();
+  const qi = $('#q');
+  if (qi) qi.placeholder = '输入单词或句子，回车查询；' + KBD_SAVE + ' 直接收藏';
   renderRecent();
   updateBadges();
 
