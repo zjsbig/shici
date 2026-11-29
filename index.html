@@ -6,9 +6,11 @@
 <title>拾词 · 我的英语单词本</title>
 <meta name="description" content="输入英文，马上得到简单中文解释；把遇到的词收进自己的生词本，按遗忘曲线复习。">
 <meta name="theme-color" content="#f6f5f2">
+<link rel="preconnect" href="https://api.mymemory.translated.net">
+<link rel="preconnect" href="https://api.dictionaryapi.dev">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=20261130">
 </head>
 <body>
 <div class="app">
@@ -50,7 +52,7 @@
         <span class="search-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
         </span>
-        <input id="q" type="text" placeholder="输入单词或句子，比如 apple / look forward to" spellcheck="false" maxlength="200" aria-label="要查的英文">
+        <input id="q" type="text" placeholder="输入单词或句子，回车查询；⌘S 直接收藏" spellcheck="false" maxlength="200" aria-label="要查的英文">
         <button class="btn primary" type="submit">查一下</button>
       </form>
 
@@ -115,7 +117,7 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="dict.js"></script>
-<script src="app.js"></script>
+<script src="dict.js?v=20261130"></script>
+<script src="app.js?v=20261130"></script>
 </body>
 </html>
