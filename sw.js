@@ -1,6 +1,6 @@
 /* 拾词 Service Worker：静态资源缓存，断网也能打开（词库在本地） */
-const CACHE = 'shici-v3';
-const ASSETS = ['./', './index.html', './style.css', './app.js', './dict.js', './icon.svg', './manifest.webmanifest'];
+const CACHE = 'shici-v5';
+const ASSETS = ['./', './index.html', './style.css', './paper.css', './app.js', './dict.js', './icon.svg', './manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
