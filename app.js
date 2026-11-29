@@ -146,11 +146,12 @@ function loadState() {
         s.vocab = s.vocab && typeof s.vocab === 'object' ? { score: s.vocab.score || null, at: s.vocab.at || 0 } : { score: null, at: 0 };
         s.reader = typeof s.reader === 'string' ? s.reader : '';
         s.achievements = Array.isArray(s.achievements) ? s.achievements : [];
+        s.profile = s.profile && typeof s.profile === 'object' ? { name: s.profile.name || '', onboarded: !!s.profile.onboarded } : { name: '', onboarded: false };
         return s;
       }
     }
   } catch (e) { console.warn('读取本地数据失败', e); }
-  return { version: 1, entries: [], history: [], settings: { theme: 'auto' }, study: normalizeStudy(), exam: { name: '', date: '' }, challenge: { day: '', score: 0 }, vocab: { score: null, at: 0 }, reader: '', achievements: [] };
+  return { version: 1, entries: [], history: [], settings: { theme: 'auto' }, study: normalizeStudy(), exam: { name: '', date: '' }, challenge: { day: '', score: 0 }, vocab: { score: null, at: 0 }, reader: '', achievements: [], profile: { name: '', onboarded: false } };
 }
 
 const saveState = () => {
@@ -2365,7 +2366,7 @@ async function copyShareLink() {
   }
   try {
     await navigator.clipboard.writeText(url);
-    toast('链接已复制，发给朋友吧');
+    toast('链接已复制，同学打开会有自己的独立生词本');
   } catch (e) {
     const ta = document.createElement('textarea');
     ta.value = url; document.body.appendChild(ta); ta.select();
@@ -2672,6 +2673,45 @@ function bindEvents() {
   $('#themeBtn').addEventListener('click', cycleTheme);
   $('#shareBtnTop').addEventListener('click', copyShareLink);
   $('#shareBtnFoot').addEventListener('click', copyShareLink);
+
+  // 我的档案 / 首次引导
+  const profileBtn = $('#profileBtn');
+  const profileModal = $('#profileModal');
+  const profileName = $('#profileName');
+  const updateBrandName = () => {
+    const sub = document.querySelector('.brand-sub');
+    if (sub) sub.textContent = state.profile.name ? `我的英语单词本 · ${state.profile.name}` : '我的英语单词本';
+  };
+  const openProfile = (onboarding) => {
+    if (!profileModal) return;
+    $('#profileTitle').textContent = onboarding ? '欢 迎 使 用 拾 词' : '我 的 档 案';
+    $('#profileHint').textContent = onboarding
+      ? '这是你的专属生词本：数据只保存在这台设备的浏览器里，和同学互不影响。'
+      : '这是你的专属生词本，数据只保存在这台设备的浏览器里。';
+    $('#profileSave').textContent = onboarding ? '开 始 使 用' : '保 存';
+    profileName.value = state.profile.name || '';
+    profileModal.hidden = false;
+    setTimeout(() => profileName.focus(), 50);
+  };
+  const closeProfile = () => { if (profileModal) profileModal.hidden = true; };
+  if (profileBtn) profileBtn.addEventListener('click', () => openProfile(false));
+  const profileClose = $('#profileClose');
+  if (profileClose) profileClose.addEventListener('click', () => { state.profile.onboarded = true; saveState(); closeProfile(); });
+  const profileSave = $('#profileSave');
+  if (profileSave) profileSave.addEventListener('click', () => {
+    state.profile.name = (profileName.value || '').trim().slice(0, 20);
+    state.profile.onboarded = true;
+    saveState();
+    updateBrandName();
+    closeProfile();
+    toast('档案已保存');
+  });
+  const profileExport = $('#profileExport');
+  if (profileExport) profileExport.addEventListener('click', exportJSON);
+  const profileImport = $('#profileImport');
+  if (profileImport) profileImport.addEventListener('click', () => $('#importFile').click());
+  updateBrandName();
+  if (!state.profile.onboarded) setTimeout(() => openProfile(true), 400);
 
   $('#bookSearch').addEventListener('input', debounce(renderBook, 160));
   $('#bookFilter').addEventListener('change', renderBook);
