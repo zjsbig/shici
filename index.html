@@ -11,7 +11,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="style.css?v=20261201">
-<link rel="stylesheet" href="paper.css?v=20261202">
+<link rel="stylesheet" href="paper.css?v=20261203">
 </head>
 <body>
 <div class="app">
@@ -38,7 +38,6 @@
       <button class="tab" data-tab="book" role="tab" aria-selected="false">生词本<span class="badge" id="badgeBook">0</span></button>
       <button class="tab" data-tab="study" role="tab" aria-selected="false">背单词</button>
       <button class="tab" data-tab="review" role="tab" aria-selected="false">复习<span class="badge" id="badgeDue">0</span></button>
-      <button class="tab" data-tab="dict" role="tab" aria-selected="false">大辞典</button>
       <button class="tab" data-tab="stats" role="tab" aria-selected="false">统计</button>
     </nav>
   </header>
@@ -129,30 +128,6 @@
       <div id="studyRoot"></div>
     </section>
 
-    <!-- 大辞典 -->
-    <section class="panel" id="panel-dict">
-      <div class="panel-head">
-        <h2>大辞典 <span class="muted" id="dictCount"></span></h2>
-      </div>
-      <div class="toolbar">
-        <div class="field grow">
-          <input id="dictSearch" type="search" placeholder="搜索全部词条…" aria-label="搜索大辞典">
-        </div>
-        <select id="dictTag" aria-label="按考试筛选">
-          <option value="">全部考试</option>
-          <option value="四级">四级</option>
-          <option value="六级">六级</option>
-          <option value="考研">考研</option>
-          <option value="托福">托福</option>
-          <option value="SAT">SAT</option>
-          <option value="高中">高中</option>
-        </select>
-      </div>
-      <div class="letter-row" id="letterRow"></div>
-      <div id="dictList" class="dict-list"></div>
-      <div class="pager" id="dictPager"></div>
-    </section>
-
     <!-- 复习 -->
     <section class="panel" id="panel-review">
       <div id="reviewRoot"></div>
@@ -174,6 +149,6 @@
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script src="dict.js?v=20261201"></script>
-<script src="app.js?v=20261202"></script>
+<script src="app.js?v=20261203"></script>
 </body>
 </html>
