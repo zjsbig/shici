@@ -11,7 +11,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="style.css?v=20261201">
-<link rel="stylesheet" href="paper.css?v=20261203">
+<link rel="stylesheet" href="paper.css?v=20261208">
 </head>
 <body>
 <div class="app">
@@ -37,6 +37,7 @@
       <button class="tab active" data-tab="lookup" role="tab" aria-selected="true">查词</button>
       <button class="tab" data-tab="book" role="tab" aria-selected="false">生词本<span class="badge" id="badgeBook">0</span></button>
       <button class="tab" data-tab="study" role="tab" aria-selected="false">背单词</button>
+      <button class="tab" data-tab="hub" role="tab" aria-selected="false">学习</button>
       <button class="tab" data-tab="review" role="tab" aria-selected="false">复习<span class="badge" id="badgeDue">0</span></button>
       <button class="tab" data-tab="stats" role="tab" aria-selected="false">统计</button>
     </nav>
@@ -48,7 +49,7 @@
       <div class="hero">
         <div class="kicker">拾 遗 补 阙 · 日 有 所 得</div>
         <h1>把遇到的英文，收进自己的本子</h1>
-        <p class="sub">一万四千词本地词库，查词即刻见义；例句、发音、词性俱全。查过的词按遗忘曲线安排复习。</p>
+        <p class="sub">近两万词本地词库，查词即刻见义；例句、发音、词性俱全。查过的词按遗忘曲线安排复习。</p>
       </div>
 
       <form id="searchForm" class="searchbar" autocomplete="off">
@@ -81,7 +82,11 @@
           </div>
           <div class="side-card">
             <div class="side-title">每 日 一 句</div>
-            <p class="quote">The best time to plant a tree was <b>20 years ago</b>. The second best time is now.</p>
+            <p class="quote" id="sideQuote">The best time to plant a tree was <b>20 years ago</b>. The second best time is now.</p>
+            <div class="side-quote-actions">
+              <button class="link" type="button" id="sideQuoteNext">换一句</button>
+              <button class="link" type="button" id="sideQuoteSpeak">朗读</button>
+            </div>
           </div>
         </aside>
       </div>
@@ -128,6 +133,14 @@
       <div id="studyRoot"></div>
     </section>
 
+    <!-- 学习中心 -->
+    <section class="panel" id="panel-hub">
+      <div class="panel-head">
+        <h2>学习中心 <span class="muted" id="hubSub"></span></h2>
+      </div>
+      <div id="hubRoot"></div>
+    </section>
+
     <!-- 复习 -->
     <section class="panel" id="panel-review">
       <div id="reviewRoot"></div>
@@ -148,7 +161,7 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="dict.js?v=20261201"></script>
-<script src="app.js?v=20261203"></script>
+<script src="dict.js?v=20261208"></script>
+<script src="app.js?v=20261208"></script>
 </body>
 </html>
