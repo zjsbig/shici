@@ -1,0 +1,13 @@
+{
+  "name": "拾词 · 我的英语单词本",
+  "short_name": "拾词",
+  "description": "输入英文马上得到简单中文解释，把查过的词收进自己的生词本，按遗忘曲线复习。",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f5f2",
+  "theme_color": "#f6f5f2",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
