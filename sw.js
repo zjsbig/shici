@@ -1,5 +1,5 @@
 /* 拾词 Service Worker：静态资源缓存，断网也能打开（词库在本地） */
-const CACHE = 'shici-v13';
+const CACHE = 'shici-v14';
 const ASSETS = ['./', './index.html', './style.css', './paper.css', './app.js', './dict.js', './icon.svg', './manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
