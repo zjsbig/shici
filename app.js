@@ -114,7 +114,7 @@ const POS_ZH = {
 
 /* ---------------- 状态 ---------------- */
 const state = loadState();
-const ui = { tab: 'lookup', result: null, session: null, openRow: null, lastQuery: '', study: null, hotOffset: 0, recentOpen: false, challengeQuiz: null, vocabQuiz: null, quoteOffset: 0 };
+const ui = { tab: 'lookup', result: null, session: null, openRow: null, lastQuery: '', study: null, hotOffset: 0, recentOpen: false, challengeQuiz: null, vocabQuiz: null, quoteOffset: 0, lookupSeq: 0 };
 
 function normalizeStudy(x) {
   const st = x && typeof x === 'object' ? x : {};
@@ -490,6 +490,7 @@ function youdaoAudio(word, type) {
 
 function classify(q) {
   const t = q.trim();
+  if (/[一-鿿]/.test(t)) return 'zh'; // 中文：反向查词
   const words = t.split(/\s+/);
   const cleaned = t.replace(/^[^A-Za-z]+|[^A-Za-z'’\- ]+$/g, '').trim();
   if (cleaned && getLocal(cleaned)) return 'word'; // 本地词库里有，就是词/短语
@@ -497,8 +498,51 @@ function classify(q) {
   return 'sentence';
 }
 
-async function fetchTranslate(text) {
-  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=en%7Czh-CN`;
+// 中文 → 英文：扫本地词库的释义，按“完全匹配 > 开头匹配 > 包含”排序
+function reverseLookup(q) {
+  const needle = String(q || '').trim();
+  if (!needle) return [];
+  const dict = window.DICT || {};
+  const out = [];
+  for (const k in dict) {
+    const v = dict[k];
+    const senses = v[2] || [];
+    let best = 0;
+    let hit = null;
+    for (const [pos, m] of senses) {
+      const s = String(m || '');
+      const tokens = s.split(/[、，；;,/]/).map((x) => x.trim()).filter(Boolean);
+      let score = 0;
+      if (s === needle || tokens.includes(needle)) score = 100;
+      else if (s.startsWith(needle)) score = 80;
+      else if (s.includes(needle)) score = 60;
+      if (score > best) { best = score; hit = { pos, m: s }; }
+    }
+    if (best) {
+      out.push({
+        word: v[0] || k,
+        phonetic: v[1] || '',
+        sense: hit ? hit.m : (senses[0] ? senses[0][1] : ''),
+        pos: hit ? hit.pos : '',
+        tags: v[3] || [],
+        score: best + Math.max(0, 20 - String(v[0] || k).length),
+      });
+    }
+  }
+  out.sort((a, b) => b.score - a.score || a.word.length - b.word.length || a.word.localeCompare(b.word));
+  const seen = new Set();
+  const res = [];
+  for (const x of out) {
+    if (seen.has(x.word)) continue;
+    seen.add(x.word);
+    res.push(x);
+    if (res.length >= 30) break;
+  }
+  return res;
+}
+
+async function fetchTranslate(text, pair = 'en|zh-CN') {
+  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(pair)}`;
   const res = await fetchWithTimeout(url, 10000);
   if (!res.ok) throw new Error('翻译服务没有响应');
   const j = await res.json();
@@ -627,8 +671,26 @@ async function doLookup(q, opts = {}) {
   switchTab('lookup');
   const type = classify(q);
   const cached = cacheGet(q);
-  const show = (r) => { ui.result = r; renderResult(r); };
-  const done = (r) => { show(r); pushHistory(q); };
+  const seq = ++ui.lookupSeq; // 只让最后一次查询渲染，防止慢响应覆盖新结果
+  const show = (r) => { if (seq !== ui.lookupSeq) return; ui.result = r; renderResult(r); };
+  const done = (r) => { if (seq !== ui.lookupSeq) return; show(r); pushHistory(q); };
+
+  // 中文查英文
+  if (type === 'zh') {
+    if (cached) { done(cached); return; }
+    renderResult({ loading: true });
+    const matches = reverseLookup(q);
+    let trans = null;
+    try { trans = await fetchTranslate(q, 'zh-CN|en'); } catch (e) { /* 离线时只用本地反查 */ }
+    const r = {
+      type: 'zh', text: q, matches,
+      online: trans ? trans.text : '',
+      onlineAlt: trans ? (trans.alt || []) : [],
+    };
+    done(r);
+    cachePut(q, r);
+    return;
+  }
 
   if (type === 'word') {
     const word = q.replace(/[^A-Za-z'’\- ]+$/g, '').trim();
@@ -727,9 +789,36 @@ function renderResult(r) {
     bindResultEvents(r);
     return;
   }
+  if (r.type === 'zh') { renderZhResult(r); return; }
   const saved = findEntryByText(r.text);
   if (r.type === 'sentence') renderSentenceResult(r, saved);
   else renderWordResult(r, saved);
+}
+
+/* 中文 → 英文结果 */
+function renderZhResult(r) {
+  const el = $('#result');
+  const rows = (r.matches || []).map((m) => `<button class="zh-row" type="button" data-lookup-word="${esc(m.word)}">
+      <span class="zh-word">${esc(m.word)}</span>
+      <span class="zh-ph">${m.phonetic ? `/${esc(m.phonetic)}/` : ''}</span>
+      <span class="zh-sense">${esc(m.sense)}</span>
+    </button>`).join('');
+  const online = (r.online || '').trim();
+  const onlineWord = (online.split(/[;；,，]/).map((x) => x.trim()).find((x) => /^[A-Za-z][A-Za-z'’\- ]*$/.test(x)) || '');
+  el.innerHTML = `<div class="card zh-card">
+    <div class="section-label">中 文 查 词</div>
+    <div class="zh-query">“${esc(r.text)}”</div>
+    <p class="hint">${r.matches && r.matches.length
+      ? `本地词库找到 ${r.matches.length} 个相关词，按相关度排序；点一行看详情。`
+      : '本地词库没有直接匹配，试试下面的在线翻译。'}</p>
+    ${rows ? `<div class="zh-list">${rows}</div>` : ''}
+    ${online ? `<div class="zh-online">
+      <span class="section-label">在 线 翻 译</span>
+      <div class="zh-online-row"><b>${esc(online)}</b>${onlineWord ? `<button class="btn ghost sm" type="button" data-lookup-word="${esc(onlineWord)}">查这个</button>` : ''}</div>
+      <p class="hint">在线结果仅供参考，点进去可以看音标、例句，再收进生词本。</p>
+    </div>` : ''}
+  </div>`;
+  bindResultEvents(r);
 }
 
 const EN_SENTENCES = [
@@ -1404,15 +1493,39 @@ function renderStudy() {
         <div class="plan-actions">
           <button class="btn primary" id="startStudyBtn" type="button" ${due + newLeft ? '' : 'disabled'}>${due + newLeft ? '开 始 学 习' : '今日任务完成'}</button>
           <button class="btn ghost" id="startReviewOnlyBtn" type="button" ${due ? '' : 'disabled'}>只复习 ${due}</button>
-          <button class="btn ghost" id="startQuizBtn" type="button">词义测验</button>
-          <button class="btn ghost" id="startSpellBtn" type="button">拼写测验</button>
-          <button class="btn ghost" id="startDictBtn" type="button">听写</button>
         </div>
         <p class="hint">先复习到期词，再学新词。记忆阶段越往后，间隔越长：${INTERVALS.slice(1).join(' / ')} 天。</p>
       </div>
       <div class="study-ring">
         <div class="ring-big" style="--pct:${pct}"><b>${pct}%</b></div>
         <span>词书进度</span>
+      </div>
+    </div>
+
+    <div class="drill-card card">
+      <div class="drill-head">
+        <div>
+          <div class="section-label">快 速 刷 词</div>
+          <p class="hint">10 题一组，四选一，答完自动跳下一题。</p>
+        </div>
+        <span class="drill-note">当前词书 · ${esc(st.book)}</span>
+      </div>
+      <div class="drill-modes">
+        <button class="drill-mode" type="button" id="startEn2ZhBtn">
+          <span class="dm-kicker">英 文 → 中 文</span>
+          <b>看英选中</b>
+          <span class="dm-desc">看到单词，选中文释义</span>
+        </button>
+        <button class="drill-mode" type="button" id="startZh2EnBtn">
+          <span class="dm-kicker">中 文 → 英 文</span>
+          <b>看中选英</b>
+          <span class="dm-desc">看到释义，选英文单词</span>
+        </button>
+      </div>
+      <div class="drill-foot">
+        <button class="link" type="button" id="startSpellBtn">拼写测验</button>
+        <span class="sep">·</span>
+        <button class="link" type="button" id="startDictBtn">听写</button>
       </div>
     </div>
 
@@ -1632,11 +1745,11 @@ function renderStudySession(root) {
 }
 
 /* 词义测验 */
-function startQuiz(mode = 'choice') {
+function startQuiz(mode = 'choice', poolOverride = null) {
   const st = state.study;
-  const learned = Object.keys(st.words);
-  const pool = learned.length >= 4 ? learned : studyPool(st.book);
-  const words = [...pool].sort(() => Math.random() - 0.5).slice(0, 10);
+  const learned = Object.keys(st.words).filter((w) => getLocal(w));
+  const base = poolOverride && poolOverride.length ? poolOverride : (learned.length >= 4 ? learned : studyPool(st.book));
+  const words = [...new Set(base)].filter((w) => getLocal(w)).sort(() => Math.random() - 0.5).slice(0, 10);
   if (words.length < 4) { toast('先学几个词再来测验吧'); return; }
   const senseOf = (w) => {
     const l = getLocal(w);
@@ -1644,16 +1757,36 @@ function startQuiz(mode = 'choice') {
     const p = l.senses.find((x) => x.pos === 'adj' || x.pos === 'v') || l.senses[0];
     return p.m;
   };
-  const allPool = studyPool(st.book);
-  const items = (mode === 'spell' || mode === 'dict')
-    ? words.map((w) => ({ word: w, meaning: senseOf(w) || '（暂无释义）' }))
-    : words.map((w) => {
+  const allPool = studyPool(st.book).filter((w) => getLocal(w));
+  const distractorPool = allPool.length >= 8 ? allPool : Object.keys(window.DICT || {});
+  let items;
+  if (mode === 'spell' || mode === 'dict') {
+    items = words.map((w) => ({ word: w, meaning: senseOf(w) || '（暂无释义）' }));
+  } else if (mode === 'zh2en') {
+    // 看中选英：题干中文，选项英文单词
+    items = words.map((w) => {
+      const meaning = senseOf(w) || '（暂无释义）';
+      const others = [];
+      let guard = 0;
+      while (others.length < 3 && guard < 300) {
+        guard++;
+        const x = distractorPool[Math.floor(Math.random() * distractorPool.length)];
+        if (!x || x === w || others.includes(x)) continue;
+        const m = senseOf(x);
+        if (m && m !== meaning) others.push(x);
+      }
+      const options = [w, ...others].sort(() => Math.random() - 0.5);
+      return { word: w, meaning, options, answer: w };
+    });
+  } else {
+    // 看英选中：题干英文，选项中文释义
+    items = words.map((w) => {
       const correct = senseOf(w) || '（暂无释义）';
       const others = [];
       let guard = 0;
       while (others.length < 3 && guard < 200) {
         guard++;
-        const x = allPool[Math.floor(Math.random() * allPool.length)];
+        const x = distractorPool[Math.floor(Math.random() * distractorPool.length)];
         if (!x || x === w) continue;
         const t = senseOf(x);
         if (t && t !== correct && !others.includes(t)) others.push(t);
@@ -1661,6 +1794,7 @@ function startQuiz(mode = 'choice') {
       const options = [correct, ...others].sort(() => Math.random() - 0.5);
       return { word: w, options, answer: correct };
     });
+  }
   ui.quiz = { mode, items, i: 0, correct: 0, locked: false };
   renderStudy();
 }
@@ -1743,6 +1877,7 @@ function renderQuiz(root) {
     if (isDict) setTimeout(() => speak(word, youdaoAudio(word, 2)), 150);
     return;
   }
+  const zh2en = q.mode === 'zh2en';
   root.innerHTML = `<div class="review-wrap quiz-wrap">
     <div class="review-top">
       <span>第 ${q.i + 1} / ${q.items.length} 题</span>
@@ -1750,10 +1885,12 @@ function renderQuiz(root) {
       <button class="link" type="button" id="quizExit">退出</button>
     </div>
     <div class="card quiz-card">
-      <div class="chip">选出正确的中文释义</div>
-      <div class="quiz-word">${esc(item.word)}</div>
+      <div class="chip">${zh2en ? '看中文，选英文' : '看英文，选中文释义'}</div>
+      ${zh2en
+        ? `<div class="quiz-meaning">${esc(item.meaning)}</div>`
+        : `<div class="quiz-word">${esc(item.word)}</div>`}
       <div class="quiz-opts">
-        ${item.options.map((o, i) => `<button class="quiz-opt" type="button" data-quiz-opt="${i}" data-correct="${o === item.answer ? 1 : 0}">${esc(o)}</button>`).join('')}
+        ${item.options.map((o, i) => `<button class="quiz-opt ${zh2en ? 'en' : ''}" type="button" data-quiz-opt="${i}" data-correct="${o === item.answer ? 1 : 0}">${esc(o)}</button>`).join('')}
       </div>
     </div>
     <p class="hint">答完自动跳到下一题</p>
@@ -2335,28 +2472,182 @@ function normalizeEntry(raw) {
   };
 }
 
-function importJSONFile(file) {
+const IMPORT_HEADERS = {
+  word: ['单词', 'word', '英文', '词', 'text', 'term', 'vocabulary', '词汇'],
+  zh: ['释义', '中文', '意思', '翻译', 'meaning', 'zh', 'definition', 'translation', '中文释义', '解释'],
+  phonetic: ['音标', 'phonetic', 'ipa', 'pronunciation'],
+  note: ['笔记', 'note', '备注', 'memo'],
+  tags: ['标签', 'tags', 'tag'],
+  exam: ['考试', '词书', 'exam', 'book', 'category'],
+};
+
+const normHeader = (h) => String(h || '').replace(/^﻿/, '').replace(/\s+/g, '').toLowerCase();
+
+// 逗号 / 制表符 / 分号都能吃，支持引号里的逗号
+function parseDelimited(text) {
+  const clean = String(text || '').replace(/^﻿/, '');
+  const first = clean.split(/\r?\n/)[0] || '';
+  let delim = ',';
+  let best = 1;
+  for (const d of [',', '\t', ';']) {
+    const n = first.split(d).length;
+    if (n > best) { best = n; delim = d; }
+  }
+  const rows = [];
+  let row = [];
+  let cur = '';
+  let quoted = false;
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean[i];
+    if (quoted) {
+      if (c === '"') {
+        if (clean[i + 1] === '"') { cur += '"'; i++; } else quoted = false;
+      } else cur += c;
+    } else if (c === '"') {
+      quoted = true;
+    } else if (c === delim) {
+      row.push(cur); cur = '';
+    } else if (c === '\n') {
+      row.push(cur); cur = '';
+      if (row.some((x) => String(x).trim() !== '')) rows.push(row);
+      row = [];
+    } else if (c !== '\r') {
+      cur += c;
+    }
+  }
+  row.push(cur);
+  if (row.some((x) => String(x).trim() !== '')) rows.push(row);
+  return rows;
+}
+
+// TXT：每行一个词，支持 英文,中文 / 英文 中文 / 中文 英文 / 只有英文
+function parseTxtLines(text) {
+  const rows = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.replace(/^﻿/, '').trim();
+    if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+    let parts = line.split(/\t+/).map((x) => x.trim()).filter(Boolean);
+    if (parts.length < 2) parts = line.split(/\s*[,，;；|]\s*/).map((x) => x.trim()).filter(Boolean);
+    let word = '';
+    let zh = '';
+    if (parts.length >= 2) {
+      word = parts[0];
+      zh = parts.slice(1).join(' ');
+    } else {
+      const enFirst = line.match(/^([A-Za-z][A-Za-z'’\- ]*?)\s+([一-鿿].*)$/);
+      const zhFirst = line.match(/^([一-鿿][^A-Za-z]*?)\s+([A-Za-z][A-Za-z'’\- ]*)$/);
+      if (enFirst) { word = enFirst[1].trim(); zh = enFirst[2].trim(); }
+      else if (zhFirst) { word = zhFirst[2].trim(); zh = zhFirst[1].trim(); }
+      else word = line;
+    }
+    if (word) rows.push([word, zh]);
+  }
+  return rows;
+}
+
+function rowsToVocab(rows) {
+  if (!rows.length) return [];
+  const head = rows[0].map(normHeader);
+  const cols = {};
+  for (const [key, names] of Object.entries(IMPORT_HEADERS)) {
+    const idx = head.findIndex((h) => names.some((n) => h === n || (h.length > 1 && h.includes(n))));
+    if (idx >= 0) cols[key] = idx;
+  }
+  const hasHeader = cols.word !== undefined || cols.zh !== undefined;
+  const data = hasHeader ? rows.slice(1) : rows;
+  const pick = (r, key, fallback) => (cols[key] !== undefined ? String(r[cols[key]] || '').trim() : (fallback !== undefined ? String(r[fallback] || '').trim() : ''));
+  return data.map((r) => [
+    pick(r, 'word', 0),
+    pick(r, 'zh', 1),
+    pick(r, 'phonetic'),
+    pick(r, 'note'),
+    pick(r, 'tags'),
+    pick(r, 'exam'),
+  ]).filter((r) => r[0]);
+}
+
+function importRows(rows) {
+  let added = 0;
+  let merged = 0;
+  let skipped = 0;
+  const existing = new Map(state.entries.map((e) => [e.text.trim().toLowerCase(), e]));
+  for (const r of rows) {
+    let text = String(r[0] || '').trim().replace(/\s+/g, ' ');
+    let zh = String(r[1] || '').trim();
+    if (!text) { skipped++; continue; }
+    // 中文在前、英文在后时自动换位
+    if (/[一-鿿]/.test(text) && /^[A-Za-z]/.test(zh)) { const t = text; text = zh; zh = t; }
+    text = text.slice(0, 500);
+    const key = text.toLowerCase();
+    if (existing.has(key)) {
+      const e = existing.get(key);
+      if (zh && !e.zh) {
+        e.zh = zh;
+        if (!e.senses || !e.senses.length) e.senses = [{ pos: '', m: zh }];
+        merged++;
+      } else skipped++;
+      continue;
+    }
+    const local = getLocal(text);
+    const senses = local && local.senses.length
+      ? local.senses.slice(0, 3).map((s) => ({ pos: s.pos || '', m: s.m || '' }))
+      : (zh ? [{ pos: '', m: zh }] : []);
+    const entry = normalizeEntry({
+      text,
+      zh: zh || sensesToZh(senses),
+      senses,
+      phonetic: (local && local.phonetic) || String(r[2] || ''),
+      note: String(r[3] || ''),
+      tags: String(r[4] || '').split(/[,，;；\s]+/).filter(Boolean).slice(0, 8),
+      exams: String(r[5] || '') ? [String(r[5]).trim()] : ((local && local.tags) || []),
+      forms: (local && local.forms) || [],
+      status: 'new',
+      nextReview: Date.now(),
+      createdAt: Date.now(),
+    });
+    state.entries.push(entry);
+    existing.set(key, entry);
+    added++;
+  }
+  saveState();
+  renderBook();
+  toast(`导入完成：新增 ${added} 个${merged ? `，补释义 ${merged} 个` : ''}${skipped ? `，跳过 ${skipped} 个` : ''}`);
+}
+
+function importFile(file) {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const data = JSON.parse(reader.result);
-      const incoming = Array.isArray(data) ? data : data.entries;
-      if (!Array.isArray(incoming)) throw new Error('没有找到 entries');
-      const existingIds = new Set(state.entries.map((e) => e.id));
-      const existingTexts = new Set(state.entries.map((e) => e.text.toLowerCase()));
-      let added = 0;
-      for (const raw of incoming) {
-        if (!raw || !raw.text) continue;
-        const text = String(raw.text).toLowerCase();
-        if (existingIds.has(raw.id) || (existingTexts.has(text) && !raw.id)) continue;
-        state.entries.push(normalizeEntry(raw));
-        added++;
+      const raw = String(reader.result || '').replace(/^﻿/, '');
+      const text = raw.trim();
+      if (!text) throw new Error('文件是空的');
+      if (/\.json$/i.test(file.name) || text.startsWith('{') || text.startsWith('[')) {
+        const data = JSON.parse(text);
+        const incoming = Array.isArray(data) ? data : data.entries;
+        if (!Array.isArray(incoming)) throw new Error('没有找到 entries');
+        const existingIds = new Set(state.entries.map((e) => e.id));
+        const existingTexts = new Set(state.entries.map((e) => e.text.toLowerCase()));
+        let added = 0;
+        for (const item of incoming) {
+          if (!item || !item.text) continue;
+          const t = String(item.text).toLowerCase();
+          if (existingIds.has(item.id) || (existingTexts.has(t) && !item.id)) continue;
+          state.entries.push(normalizeEntry(item));
+          added++;
+        }
+        saveState();
+        renderBook();
+        toast(`导入了 ${added} 个词`);
+        return;
       }
-      saveState();
-      renderBook();
-      toast(`导入了 ${added} 个词`);
+      const isCsv = /\.(csv|tsv)$/i.test(file.name) || text.includes('\t') || text.includes(',');
+      const rows = isCsv ? parseDelimited(text) : parseTxtLines(text);
+      const vocab = rowsToVocab(rows);
+      if (!vocab.length) throw new Error('没有找到可导入的行');
+      importRows(vocab);
     } catch (e) {
-      toast('导入失败：文件格式不对');
+      console.error(e);
+      toast(`导入失败：${e.message || '格式不对'}`);
     }
   };
   reader.readAsText(file);
@@ -2493,7 +2784,8 @@ function bindEvents() {
     if (e.target.closest('#startStudyBtn')) { startStudy('mix'); return; }
     if (e.target.closest('#startReviewOnlyBtn')) { startStudy('review'); return; }
     if (e.target.closest('#reviewBadBtn')) { startStudy('bad'); return; }
-    if (e.target.closest('#startQuizBtn')) { startQuiz('choice'); return; }
+    if (e.target.closest('#startEn2ZhBtn')) { startQuiz('choice'); return; }
+    if (e.target.closest('#startZh2EnBtn')) { startQuiz('zh2en'); return; }
     if (e.target.closest('#startSpellBtn')) { startQuiz('spell'); return; }
     if (e.target.closest('#startDictBtn')) { startQuiz('dict'); return; }
     const bw = e.target.closest('[data-review-word]');
@@ -2736,11 +3028,30 @@ function bindEvents() {
   $('#exportCsvBtn').addEventListener('click', exportCSV);
   $('#exportJsonBtn').addEventListener('click', exportJSON);
   $('#importBtn').addEventListener('click', () => $('#importFile').click());
+  const importTemplateBtn = $('#importTemplateBtn');
+  if (importTemplateBtn) importTemplateBtn.addEventListener('click', () => {
+    const csv = '\ufeff单词,释义,音标,标签\napple,苹果,/ˈæpl/,水果\nserendipity,意外发现珍奇事物的本领,,难词\n';
+    download('拾词-导入模板.csv', csv, 'text/csv;charset=utf-8');
+    toast('模板已下载，填好后点「导入」选这个文件');
+  });
   $('#importFile').addEventListener('change', (e) => {
     const f = e.target.files[0];
-    if (f) importJSONFile(f);
+    if (f) importFile(f);
     e.target.value = '';
   });
+
+  // 生词本直接刷词
+  const bookQuizPool = () => state.entries.filter((e) => e.type !== 'sentence' && getLocal(e.text)).map((e) => e.text);
+  const startBookQuiz = (mode) => {
+    const pool = bookQuizPool();
+    if (pool.length < 4) { toast('生词本里至少要有 4 个单词才能刷'); return; }
+    switchTab('study');
+    startQuiz(mode, pool);
+  };
+  const bqEn = $('#bookQuizEnBtn');
+  if (bqEn) bqEn.addEventListener('click', () => startBookQuiz('choice'));
+  const bqZh = $('#bookQuizZhBtn');
+  if (bqZh) bqZh.addEventListener('click', () => startBookQuiz('zh2en'));
 
   const list = $('#bookList');
   list.addEventListener('click', (e) => {
