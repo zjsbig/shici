@@ -12,7 +12,7 @@ const INTERVALS = [0, 1, 2, 4, 7, 15, 30, 60, 120]; // 记忆阶段 0..8，下�
 const MAX_STAGE = INTERVALS.length - 1;
 const IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
 const KBD_SAVE = IS_MAC ? '⌘S' : 'Ctrl+S';
-const PRESET_TAGS = ['高频', '易混词', '熟词僻义', '写作', '口语', '听力', '阅读'];
+const PRESET_TAGS = ['考研阅读', '高频', '熟词僻义', '易混词', '写作', '听力', '口语'];
 
 // 首页「今日热词」：大学生口语 / 写作常用、但不算最基础的词
 const HOT_WORDS = [
@@ -76,16 +76,128 @@ const EXTRA_WORDS = {
 Object.assign(window.DICT || (window.DICT = {}), EXTRA_WORDS);
 
 const STUDY_BOOKS = [
-  { key: '四级', label: '四级' },
-  { key: '六级', label: '六级' },
-  { key: '考研', label: '考研' },
-  { key: '托福', label: '托福' },
-  { key: '雅思', label: '雅思' },
-  { key: 'GRE', label: 'GRE' },
-  { key: 'SAT', label: 'SAT' },
-  { key: '高中', label: '高中' },
-  { key: '__book__', label: '生词本' },
+  { key: '考研真题阅读', label: '考研真题阅读', group: '考研精选', badge: '热门' },
+  { key: '考研熟词僻义', label: '考研熟词僻义', group: '考研精选' },
+  { key: '考研', label: '考研大纲全词', group: '考研精选' },
+  { key: '四级高频', label: '四级高频', group: '大学四六级' },
+  { key: '六级高频', label: '六级高频', group: '大学四六级' },
+  { key: '四级', label: '四级全词', group: '大学四六级' },
+  { key: '六级', label: '六级全词', group: '大学四六级' },
+  { key: '学术核心AWL', label: '学术核心 AWL', group: '留学与进阶' },
+  { key: '专四专八核心', label: '专四/专八核心', group: '留学与进阶' },
+  { key: '雅思', label: '雅思', group: '留学与进阶' },
+  { key: '托福', label: '托福', group: '留学与进阶' },
+  { key: 'GRE', label: 'GRE', group: '留学与进阶' },
+  { key: 'SAT', label: 'SAT', group: '留学与进阶' },
+  { key: '高中', label: '高中', group: '留学与进阶' },
+  { key: '__book__', label: '我的生词本', group: '我的词本' },
 ];
+
+const KAOYAN_READING_SET = new Set(((window.WORDBOOKS && window.WORDBOOKS['考研真题阅读'] && window.WORDBOOKS['考研真题阅读'].words) || []).map((w) => w.toLowerCase()));
+const CET6_CORE_SET = new Set(((window.WORDBOOKS && window.WORDBOOKS['六级高频'] && window.WORDBOOKS['六级高频'].words) || []).map((w) => w.toLowerCase()));
+
+function getKaoyanPolysemy(word) {
+  const map = window.KAOYAN_POLYSEMY || {};
+  const k = String(word || '').toLowerCase().trim();
+  if (map[k]) return map[k];
+  for (const cand of guessLemmas(k)) {
+    if (map[cand]) return map[cand];
+  }
+  return '';
+}
+
+function normalizeCustomBooks(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter((b) => b && b.id && b.name && Array.isArray(b.items))
+    .map((b) => ({
+      id: String(b.id),
+      name: String(b.name).trim().slice(0, 32),
+      createdAt: Number(b.createdAt) || Date.now(),
+      items: b.items
+        .filter((it) => it && it.w)
+        .map((it) => ({
+          w: String(it.w).trim().slice(0, 80),
+          zh: String(it.zh || '').trim().slice(0, 240),
+          ph: String(it.ph || '').trim().slice(0, 60),
+        })),
+    }))
+    .filter((b) => b.items.length > 0);
+}
+
+function getAllStudyBooks() {
+  const custom = (state.customBooks || []).map((b) => ({
+    key: 'custom:' + b.id,
+    label: b.name,
+    group: '我的词本',
+    isCustom: true,
+    customBook: b,
+  }));
+  return [...STUDY_BOOKS, ...custom];
+}
+
+function getBookMeta(key) {
+  const found = getAllStudyBooks().find((b) => b.key === key);
+  if (found) return found;
+  return STUDY_BOOKS[0];
+}
+
+function getCustomWordItem(word, bookKey) {
+  const k = String(word || '').toLowerCase().trim();
+  const books = state.customBooks || [];
+  if (bookKey && bookKey.startsWith('custom:')) {
+    const id = bookKey.slice(7);
+    const b = books.find((x) => x.id === id);
+    if (b) {
+      const hit = b.items.find((it) => it.w.toLowerCase() === k);
+      if (hit) return hit;
+    }
+  }
+  for (const b of books) {
+    const hit = b.items.find((it) => it.w.toLowerCase() === k);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function getWordInfo(word, bookKey) {
+  const raw = String(word || '').trim();
+  let local = getLocal(raw);
+  if (!local) {
+    for (const cand of guessLemmas(raw)) {
+      const l = getLocal(cand);
+      if (l) { local = l; break; }
+    }
+  }
+  const saved = findEntryByText(raw);
+  const custom = getCustomWordItem(raw, bookKey);
+  const senses = [];
+  if (custom && custom.zh && (!local || !local.senses.length)) {
+    senses.push({ pos: '', m: custom.zh });
+  } else if (local && local.senses.length) {
+    senses.push(...local.senses);
+  } else if (saved && saved.senses && saved.senses.length) {
+    senses.push(...saved.senses);
+  } else if (saved && saved.zh) {
+    senses.push({ pos: '', m: saved.zh });
+  } else if (custom && custom.zh) {
+    senses.push({ pos: '', m: custom.zh });
+  }
+  const phonetic = (local && local.phonetic) || (custom && custom.ph) || (saved && saved.phonetic) || '';
+  const tags = (local && local.tags && local.tags.length ? local.tags.slice() : (saved && saved.exams ? saved.exams.slice() : []));
+  const forms = (local && local.forms) || (saved && saved.forms) || [];
+  const polysemy = getKaoyanPolysemy(local ? local.word : raw);
+  return {
+    word: raw,
+    senses,
+    phonetic,
+    tags,
+    forms,
+    polysemy,
+    hasLocal: !!local,
+    customZh: custom ? custom.zh : '',
+  };
+}
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -114,12 +226,25 @@ const POS_ZH = {
 
 /* ---------------- 状态 ---------------- */
 const state = loadState();
-const ui = { tab: 'lookup', result: null, session: null, openRow: null, lastQuery: '', study: null, hotOffset: 0, recentOpen: false, challengeQuiz: null, vocabQuiz: null, quoteOffset: 0, lookupSeq: 0 };
+const ui = {
+  tab: 'lookup', result: null, session: null, openRow: null, lastQuery: '',
+  study: null, quiz: null, hotOffset: 0, recentOpen: false,
+  challengeQuiz: null, vocabQuiz: null, quoteOffset: 0, lookupSeq: 0,
+  suggestIdx: -1, suggestItems: [], readerHighlight: 'saved',
+  wbViewer: { book: null, q: '', page: 0 },
+  sync: { tab: 'send', token: '', url: '', incoming: null, qrOk: false },
+  pwaPrompt: null,
+};
 
-function normalizeStudy(x) {
+function normalizeStudy(x, customBooks = []) {
   const st = x && typeof x === 'object' ? x : {};
+  const validKeys = new Set([
+    ...STUDY_BOOKS.map((b) => b.key),
+    ...(customBooks || []).map((b) => 'custom:' + b.id),
+  ]);
   return {
-    book: typeof st.book === 'string' && STUDY_BOOKS.some((b) => b.key === st.book) ? st.book : '四级',
+    book: typeof st.book === 'string' && validKeys.has(st.book) ? st.book : '考研真题阅读',
+    order: st.order === 'random' ? 'random' : 'seq',
     goal: Number.isFinite(st.goal) && st.goal >= 5 && st.goal <= 500 ? Math.round(st.goal) : 20,
     words: st.words && typeof st.words === 'object' ? st.words : {},
     day: typeof st.day === 'string' ? st.day : '',
@@ -140,18 +265,19 @@ function loadState() {
       if (s && s.version === 1 && Array.isArray(s.entries)) {
         s.history = Array.isArray(s.history) ? s.history : [];
         s.settings = s.settings || { theme: 'auto' };
-        s.study = normalizeStudy(s.study);
+        s.customBooks = normalizeCustomBooks(s.customBooks);
+        s.study = normalizeStudy(s.study, s.customBooks);
         s.exam = s.exam && typeof s.exam === 'object' ? { name: s.exam.name || '', date: s.exam.date || '' } : { name: '', date: '' };
         s.challenge = s.challenge && typeof s.challenge === 'object' ? { day: s.challenge.day || '', score: s.challenge.score || 0 } : { day: '', score: 0 };
         s.vocab = s.vocab && typeof s.vocab === 'object' ? { score: s.vocab.score || null, at: s.vocab.at || 0 } : { score: null, at: 0 };
         s.reader = typeof s.reader === 'string' ? s.reader : '';
         s.achievements = Array.isArray(s.achievements) ? s.achievements : [];
-        s.profile = s.profile && typeof s.profile === 'object' ? { name: s.profile.name || '', onboarded: !!s.profile.onboarded } : { name: '', onboarded: false };
+        s.profile = s.profile && typeof s.profile === 'object' ? { name: s.profile.name || '', onboarded: !!s.profile.onboarded } : { name: '', onboarded: true };
         return s;
       }
     }
   } catch (e) { console.warn('读取本地数据失败', e); }
-  return { version: 1, entries: [], history: [], settings: { theme: 'auto' }, study: normalizeStudy(), exam: { name: '', date: '' }, challenge: { day: '', score: 0 }, vocab: { score: null, at: 0 }, reader: '', achievements: [], profile: { name: '', onboarded: false } };
+  return { version: 1, entries: [], history: [], settings: { theme: 'auto' }, customBooks: [], study: normalizeStudy(), exam: { name: '', date: '' }, challenge: { day: '', score: 0 }, vocab: { score: null, at: 0 }, reader: '', achievements: [], profile: { name: '', onboarded: true } };
 }
 
 const saveState = () => {
@@ -337,31 +463,43 @@ function nearbyWords(word) {
   return out.slice(0, 4).map((x) => x[1]);
 }
 
-// 近义词：第一条中文释义里有相同的释义片段
+// 近义词：同词性下的核心中文词段精确重合，过滤形近词误判
 function similarWords(word) {
   const local = getLocal(word);
   if (!local || !local.senses.length) return [];
   const mine = local.senses.slice(0, 2).map((s) => ({
     pos: s.pos,
-    tokens: s.m.split(/[、，；]/).map((x) => x.trim()).filter((x) => x.length >= 2).slice(0, 3),
+    tokens: s.m.split(/[、，；;,]/).map((x) => x.trim()).filter((x) => x.length >= 2 && !/^[（(]/.test(x)).slice(0, 3),
   })).filter((x) => x.tokens.length);
   if (!mine.length) return [];
   const dict = window.DICT || {};
   const w = String(word).toLowerCase();
-  const out = [];
+  const scored = [];
   for (const k in dict) {
-    if (k === w) continue;
+    if (k === w || !/^[a-z\-]{3,}$/.test(k)) continue;
+    // 跳过拼写非常相近的词（形近词区已展示，也避免 resilient -> repellent 这类误判）
+    if (k[0] === w[0] && Math.abs(k.length - w.length) <= 2 && editDistance(w, k) <= 2) continue;
     const senses = dict[k][2] || [];
-    let hit = false;
+    let score = 0;
     for (const s of senses.slice(0, 2)) {
       const info = mine.find((m) => m.pos === s[0]) || mine.find((m) => !m.pos);
       if (!info) continue;
-      if (info.tokens.some((t) => s[1].includes(t))) { hit = true; break; }
+      const otherTokens = String(s[1] || '').split(/[、，；;,]/).map((x) => x.trim()).filter((x) => x.length >= 2);
+      for (let i = 0; i < info.tokens.length; i++) {
+        const idx = otherTokens.indexOf(info.tokens[i]);
+        if (idx >= 0) {
+          score += (i === 0 ? 10 : 6) + (idx === 0 ? 8 : idx === 1 ? 4 : 1);
+        }
+      }
     }
-    if (hit) out.push(k);
-    if (out.length >= 12) break;
+    if (score > 0) {
+      const tags = dict[k][3] || [];
+      if (tags.includes('四级') || tags.includes('六级') || tags.includes('考研')) score += 3;
+      scored.push([score, k]);
+    }
   }
-  return out.slice(0, 3);
+  scored.sort((a, b) => b[0] - a[0] || a[1].localeCompare(b[1]));
+  return scored.slice(0, 4).map((x) => x[1]);
 }
 
 // 生成单词海报
@@ -498,7 +636,7 @@ function classify(q) {
   return 'sentence';
 }
 
-// 中文 → 英文：扫本地词库的释义，按“完全匹配 > 开头匹配 > 包含”排序
+// 中文 → 英文：扫本地词库释义，按「主释义精确命中 > 靠前词段 > 开头匹配 > 包含」+ 考纲常见度排序
 function reverseLookup(q) {
   const needle = String(q || '').trim();
   if (!needle) return [];
@@ -509,23 +647,41 @@ function reverseLookup(q) {
     const senses = v[2] || [];
     let best = 0;
     let hit = null;
-    for (const [pos, m] of senses) {
+    for (let si = 0; si < senses.length; si++) {
+      const [pos, m] = senses[si];
       const s = String(m || '');
       const tokens = s.split(/[、，；;,/]/).map((x) => x.trim()).filter(Boolean);
       let score = 0;
-      if (s === needle || tokens.includes(needle)) score = 100;
-      else if (s.startsWith(needle)) score = 80;
-      else if (s.includes(needle)) score = 60;
+      const exactIdx = tokens.indexOf(needle);
+      if (s === needle) score = 140;
+      else if (exactIdx === 0) score = 130;
+      else if (exactIdx === 1) score = 114;
+      else if (exactIdx >= 2) score = Math.max(92, 106 - exactIdx * 5);
+      else if (tokens[0] && tokens[0].startsWith(needle)) score = 108;
+      else if (s.startsWith(needle)) score = 95;
+      else if (tokens.some((t) => t.startsWith(needle))) score = 88;
+      else if (s.includes(needle)) score = 62;
+      if (score > 0 && si > 0) score -= Math.min(12, si * 5);
       if (score > best) { best = score; hit = { pos, m: s }; }
     }
     if (best) {
+      const tags = v[3] || [];
+      let freqBonus = 0;
+      if (tags.includes('初中')) freqBonus += 6;
+      if (tags.includes('高中')) freqBonus += 5;
+      if (tags.includes('四级')) freqBonus += 5;
+      if (tags.includes('六级')) freqBonus += 4;
+      if (tags.includes('考研')) freqBonus += 4;
+      if (tags.includes('雅思')) freqBonus += 2;
+      const wordStr = String(v[0] || k);
+      const lenBonus = Math.max(0, 12 - wordStr.length) * 0.4;
       out.push({
-        word: v[0] || k,
+        word: wordStr,
         phonetic: v[1] || '',
         sense: hit ? hit.m : (senses[0] ? senses[0][1] : ''),
         pos: hit ? hit.pos : '',
-        tags: v[3] || [],
-        score: best + Math.max(0, 20 - String(v[0] || k).length),
+        tags,
+        score: best + freqBonus + lenBonus,
       });
     }
   }
@@ -539,6 +695,58 @@ function reverseLookup(q) {
     if (res.length >= 30) break;
   }
   return res;
+}
+
+// 查词框本地实时联想
+function getSearchSuggestions(q) {
+  const t = String(q || '').trim();
+  if (!t) return [];
+  if (/[一-鿿]/.test(t)) {
+    return reverseLookup(t).slice(0, 6).map((m) => ({
+      word: m.word,
+      phonetic: m.phonetic,
+      sense: m.sense,
+    }));
+  }
+  if (t.length < 2 || !/^[A-Za-z][A-Za-z'’\-]*$/.test(t)) return [];
+  const low = t.toLowerCase();
+  const dict = window.DICT || {};
+  const matches = [];
+  for (const k in dict) {
+    if (!k.startsWith(low)) continue;
+    const v = dict[k];
+    const tags = v[3] || [];
+    let score = k === low ? 200 : 100 - Math.min(40, (k.length - low.length) * 4);
+    if (KAOYAN_READING_SET.has(k)) score += 16;
+    if (tags.includes('考研')) score += 8;
+    if (tags.includes('四级') || tags.includes('六级')) score += 6;
+    if (tags.includes('初中') || tags.includes('高中')) score += 4;
+    const s = (v[2] && v[2][0] && v[2][0][1]) || '';
+    matches.push({ word: v[0] || k, phonetic: v[1] || '', sense: s, score });
+  }
+  matches.sort((a, b) => b.score - a.score || a.word.length - b.word.length || a.word.localeCompare(b.word));
+  return matches.slice(0, 6);
+}
+
+function hideSearchSuggest() {
+  const box = $('#searchSuggest');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+  ui.suggestIdx = -1;
+  ui.suggestItems = [];
+}
+
+function renderSearchSuggest(q) {
+  const box = $('#searchSuggest');
+  if (!box) return;
+  const items = getSearchSuggestions(q);
+  ui.suggestItems = items;
+  ui.suggestIdx = -1;
+  if (!items.length) { hideSearchSuggest(); return; }
+  box.innerHTML = items.map((it, idx) => `<button class="sug-item" type="button" role="option" data-sug-idx="${idx}" data-sug-word="${esc(it.word)}">
+      <span class="sug-main"><b>${esc(it.word)}</b>${it.phonetic ? `<span class="sug-ph">/${esc(it.phonetic)}/</span>` : ''}</span>
+      <span class="sug-zh">${esc(it.sense)}</span>
+    </button>`).join('');
+  box.hidden = false;
 }
 
 async function fetchTranslate(text, pair = 'en|zh-CN') {
@@ -555,8 +763,12 @@ async function fetchTranslate(text, pair = 'en|zh-CN') {
   const seen = new Set([text2.toLowerCase()]);
   const alt = [];
   for (const m of j.matches || []) {
+    const score = Number(m.match || 0);
+    if (score < 0.72) continue;
     const t = decodeEntities(m.translation || '').trim();
     if (!t || seen.has(t.toLowerCase())) continue;
+    // 过滤长度明显离谱或含 URL/广告痕迹的低质匹配
+    if (/https?:\/\/|www\./i.test(t) || t.length > Math.max(80, text2.length * 2.2)) continue;
     seen.add(t.toLowerCase());
     alt.push(t);
     if (alt.length >= 2) break;
@@ -875,11 +1087,18 @@ function suggestHtml(r) {
 
 function renderWordResult(r, saved) {
   const el = $('#result');
+  const lookupKey = String(r.lemma || r.word || r.text || '').toLowerCase();
+  const isKaoyanReading = KAOYAN_READING_SET.has(lookupKey);
+  const polysemy = getKaoyanPolysemy(lookupKey);
   const chips = [
+    isKaoyanReading ? '<span class="chip exam-hot">考研真题阅读</span>' : '',
     (r.tags || []).map((t) => `<span class="chip exam">${esc(t)}</span>`).join(''),
     r.lemma ? `<span class="chip">原形 ${esc(r.lemma)}</span>` : '',
     r.source === 'local' ? '<span class="chip src">本地词库</span>' : '<span class="chip src">在线翻译</span>',
   ].join('');
+  const polyHtml = polysemy
+    ? `<div class="poly-box"><span class="poly-badge">考研真题常考义</span><span class="poly-text">${esc(polysemy)}</span></div>`
+    : '';
 
   const sensesHtml = (r.senses || []).length
     ? `<ol class="sense-list">${r.senses.map((s) => `<li><span class="pos-pill">${esc(posLabel(s.pos))}</span><span class="sense-text">${esc(s.m)}</span></li>`).join('')}</ol>`
@@ -935,6 +1154,7 @@ function renderWordResult(r, saved) {
     <div class="section">
       <div class="section-label">释义</div>
       ${sensesHtml}
+      ${polyHtml}
       ${formsHtml}
       ${r.altZh ? `<div class="alt">在线参考译法：${esc(r.altZh)}</div>` : ''}
     </div>
@@ -1101,6 +1321,17 @@ function renderSideQuote() {
 function renderBook() {
   const q = ($('#bookSearch').value || '').trim().toLowerCase();
   const filter = $('#bookFilter').value;
+  const tagSelect = $('#bookTagFilter');
+  const curTag = tagSelect ? tagSelect.value : '';
+  if (tagSelect) {
+    const tagCounts = new Map();
+    for (const e of state.entries) {
+      for (const t of (e.tags || [])) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+    }
+    const sortedTags = [...tagCounts.entries()].sort((a, b) => b[1] - a[1]);
+    tagSelect.innerHTML = '<option value="">全部标签</option>'
+      + sortedTags.map(([t, c]) => `<option value="${esc(t)}" ${t === curTag ? 'selected' : ''}>${esc(t)} (${c})</option>`).join('');
+  }
   const sort = $('#bookSort').value;
   let list = state.entries.slice();
 
@@ -1109,6 +1340,7 @@ function renderBook() {
   }
   if (filter === 'star') list = list.filter((e) => e.starred);
   else if (filter !== 'all') list = list.filter((e) => e.status === filter);
+  if (curTag) list = list.filter((e) => (e.tags || []).includes(curTag));
 
   if (sort === 'alpha') list.sort((a, b) => a.text.localeCompare(b.text, 'en'));
   else if (sort === 'due') list.sort((a, b) => (a.nextReview || 0) - (b.nextReview || 0));
@@ -1318,7 +1550,7 @@ function renderReview() {
     <div class="card review-done">
       <div class="big">📚</div>
       <h3>有 ${due.length} 个词等着你</h3>
-      <p>复习间隔：1 天 → 3 天 → 7 天 → 15 天 → 30 天。答「记住了」就往后推一格。</p>
+      <p>复习间隔：${INTERVALS.slice(1).join(' → ')} 天。答「记住了」就往后推一格。</p>
       <div class="status-row" style="justify-content:center;margin-bottom:20px">
         <span class="status new">新词 ${byStatus.new}</span>
         <span class="status learning">学习中 ${byStatus.learning}</span>
@@ -1366,7 +1598,15 @@ function renderHotWords() {
 const studyPoolCache = {};
 function studyPool(book) {
   if (book === '__book__') {
-    return state.entries.filter((e) => e.type === 'word').map((e) => e.text.toLowerCase());
+    return state.entries.filter((e) => e.type !== 'sentence').map((e) => e.text.trim());
+  }
+  if (typeof book === 'string' && book.startsWith('custom:')) {
+    const id = book.slice(7);
+    const cb = (state.customBooks || []).find((b) => b.id === id);
+    return cb ? cb.items.map((it) => it.w) : [];
+  }
+  if (window.WORDBOOKS && window.WORDBOOKS[book] && Array.isArray(window.WORDBOOKS[book].words)) {
+    return window.WORDBOOKS[book].words;
   }
   if (!studyPoolCache[book]) {
     const dict = window.DICT || {};
@@ -1394,9 +1634,12 @@ function studyDailyReset() {
 function studyDueWords(book) {
   const st = state.study;
   const now = Date.now();
+  const poolSet = book ? new Set(studyPool(book).map((w) => w.toLowerCase())) : null;
   return Object.keys(st.words).filter((w) => {
     const r = st.words[w];
-    return r && (!book || r.book === book) && r.next <= now;
+    if (!r || r.next > now) return false;
+    if (!book) return true;
+    return r.book === book || (poolSet && poolSet.has(w.toLowerCase()));
   });
 }
 
@@ -1411,15 +1654,25 @@ function studyLogDay(day) {
   return (state.study.log && state.study.log[day]) || { new: 0, review: 0 };
 }
 
+function allActiveDays() {
+  const days = new Set();
+  for (const e of state.entries || []) {
+    if (e.createdAt) days.add(todayKey(new Date(e.createdAt)));
+    if (e.lastReview) days.add(todayKey(new Date(e.lastReview)));
+  }
+  for (const [k, l] of Object.entries((state.study && state.study.log) || {})) {
+    if (l && ((l.new || 0) + (l.review || 0) + (l.quiz || 0) > 0)) days.add(k);
+  }
+  if (state.challenge && state.challenge.day) days.add(state.challenge.day);
+  return days;
+}
+
 function studyStreak() {
+  const days = allActiveDays();
   let streak = 0;
   const d = new Date();
-  const has = (k) => {
-    const l = state.study.log[k];
-    return l && ((l.new || 0) + (l.review || 0) > 0);
-  };
-  if (!has(todayKey(d))) d.setDate(d.getDate() - 1);
-  while (has(todayKey(d))) { streak++; d.setDate(d.getDate() - 1); }
+  if (!days.has(todayKey(d))) d.setDate(d.getDate() - 1);
+  while (days.has(todayKey(d))) { streak++; d.setDate(d.getDate() - 1); }
   return streak;
 }
 
@@ -1441,8 +1694,10 @@ function studyWeek() {
   for (let i = 6; i >= 0; i--) {
     const d = new Date();
     d.setDate(d.getDate() - i);
-    const l = studyLogDay(todayKey(d));
-    out.push({ label: '日一二三四五六'[d.getDay()], n: (l.new || 0) + (l.review || 0) });
+    const k = todayKey(d);
+    const l = studyLogDay(k);
+    const entryN = state.entries.filter((e) => todayKey(new Date(e.createdAt)) === k || (e.lastReview && todayKey(new Date(e.lastReview)) === k)).length;
+    out.push({ label: '日一二三四五六'[d.getDay()], n: (l.new || 0) + (l.review || 0) + entryN });
   }
   return out;
 }
@@ -1452,8 +1707,10 @@ function studyHeat() {
   for (let i = 29; i >= 0; i--) {
     const d = new Date();
     d.setDate(d.getDate() - i);
-    const l = studyLogDay(todayKey(d));
-    const n = (l.new || 0) + (l.review || 0);
+    const k = todayKey(d);
+    const l = studyLogDay(k);
+    const entryN = state.entries.filter((e) => todayKey(new Date(e.createdAt)) === k || (e.lastReview && todayKey(new Date(e.lastReview)) === k)).length;
+    const n = (l.new || 0) + (l.review || 0) + entryN;
     out.push({ n, lv: n === 0 ? 0 : n < 5 ? 1 : n < 12 ? 2 : 3 });
   }
   return out;
@@ -1467,10 +1724,14 @@ function renderStudy() {
   if (ui.study) return renderStudySession(root);
 
   const st = state.study;
+  const allBooks = getAllStudyBooks();
+  if (!allBooks.some((b) => b.key === st.book)) st.book = '考研真题阅读';
+  const meta = getBookMeta(st.book);
+  const wbInfo = (window.WORDBOOKS && window.WORDBOOKS[st.book]) || null;
   const pool = studyPool(st.book);
-  const learned = pool.filter((w) => st.words[w]).length;
+  const learned = pool.filter((w) => st.words[w] || st.words[w.toLowerCase()]).length;
   const due = studyDueWords(st.book).length;
-  const newLeft = Math.max(0, st.goal - st.newToday);
+  const newLeft = Math.min(Math.max(0, pool.length - learned), Math.max(0, st.goal - st.newToday));
   const pct = pool.length ? Math.round((learned / pool.length) * 100) : 0;
   const stats = studyStats();
   const bad = studyBadWords();
@@ -1479,26 +1740,71 @@ function renderStudy() {
   const maxWeek = Math.max(1, ...week.map((d) => d.n));
   const accText = stats.acc === null ? '—' : stats.acc + '%';
   const sub = $('#studySub');
-  if (sub) sub.textContent = `${st.book}词书 · 已学 ${learned} / ${pool.length}`;
+  if (sub) sub.textContent = `${meta.label} · 已学 ${learned} / ${pool.length}`;
+
+  const groups = ['考研精选', '大学四六级', '留学与进阶', '我的词本'];
+  const bookGroupsHtml = groups.map((g) => {
+    const list = allBooks.filter((b) => b.group === g);
+    const chips = list.map((b) => {
+      const cnt = studyPool(b.key).length;
+      const isOn = b.key === st.book;
+      return `<button class="book-chip ${isOn ? 'on' : ''}${b.isCustom ? ' custom' : ''}" type="button" data-book="${esc(b.key)}">
+        <span>${esc(b.label)}</span>${b.badge ? `<em class="chip-tag">${esc(b.badge)}</em>` : ''}<small>${cnt}</small>
+      </button>`;
+    }).join('');
+    const addBtn = g === '我的词本'
+      ? '<button class="book-chip add-book" type="button" id="openImportBookBtn">+ 导入自定义词库</button>'
+      : '';
+    return `<div class="book-group"><span class="book-group-label">${g}</span><div class="book-chips">${chips}${addBtn}</div></div>`;
+  }).join('');
+
+  const bookDesc = wbInfo
+    ? wbInfo.desc
+    : (meta.isCustom ? `自定义词书 · 共 ${pool.length} 个词（支持自动匹配本地音标与释义）` : (st.book === '__book__' ? '把你平时查词收进生词本的词直接拿来背诵和刷题。' : '完整考纲词书，按遗忘曲线安排每日新词与复习。'));
 
   root.innerHTML = `<div class="study-wrap">
     <div class="study-hero card">
       <div class="study-hero-main">
-        <div class="section-label">今 日 计 划</div>
+        <div class="section-label">今 日 计 划 · ${esc(meta.label)}</div>
         <div class="study-nums">
           <div class="study-num"><b>${due}</b><span>待复习</span></div>
-          <div class="study-num"><b>${newLeft}</b><span>新词</span></div>
+          <div class="study-num"><b>${newLeft}</b><span>今日新词</span></div>
           <div class="study-num"><b>${stats.todayNew + stats.todayReview}</b><span>今日已学</span></div>
         </div>
         <div class="plan-actions">
           <button class="btn primary" id="startStudyBtn" type="button" ${due + newLeft ? '' : 'disabled'}>${due + newLeft ? '开 始 学 习' : '今日任务完成'}</button>
           <button class="btn ghost" id="startReviewOnlyBtn" type="button" ${due ? '' : 'disabled'}>只复习 ${due}</button>
+          <button class="btn ghost" id="openWbViewerBtn" type="button" ${pool.length ? '' : 'disabled'}>浏览词表 (${pool.length})</button>
+          ${meta.isCustom ? `<button class="btn ghost" id="exportCustomBookBtn" type="button">导出 CSV</button><button class="btn danger" id="deleteCustomBookBtn" type="button">删除词库</button>` : ''}
         </div>
-        <p class="hint">先复习到期词，再学新词。记忆阶段越往后，间隔越长：${INTERVALS.slice(1).join(' / ')} 天。</p>
+        <p class="hint">${esc(bookDesc)}</p>
       </div>
       <div class="study-ring">
         <div class="ring-big" style="--pct:${pct}"><b>${pct}%</b></div>
-        <span>词书进度</span>
+        <span>${learned} / ${pool.length}</span>
+      </div>
+    </div>
+
+    <div class="study-opts card">
+      <div class="opts-head">
+        <div class="section-label" style="margin:0;border:0;padding:0">词 书 与 计 划</div>
+        <button class="btn ghost sm" type="button" id="openImportBookTopBtn">+ 导入自己的词库</button>
+      </div>
+      <div class="book-groups">${bookGroupsHtml}</div>
+      <div class="opts-row opts-divider">
+        <div class="opts-label">背诵顺序</div>
+        <div class="goal-chips">
+          <button class="goal-chip ${st.order === 'seq' ? 'on' : ''}" type="button" data-order="seq">顺序（考频优先）</button>
+          <button class="goal-chip ${st.order === 'random' ? 'on' : ''}" type="button" data-order="random">乱序随机</button>
+        </div>
+      </div>
+      <div class="opts-row">
+        <div class="opts-label">每日新词</div>
+        <div class="goal-chips">${[10, 20, 30, 50].map((g) => `<button class="goal-chip ${g === st.goal ? 'on' : ''}" type="button" data-goal="${g}">${g} 个</button>`).join('')}</div>
+        <span class="goal-custom">
+          <input id="goalCustomInput" type="number" min="5" max="500" step="5" value="${st.goal}" aria-label="自定义每日新词数">
+          <button class="goal-apply" type="button" id="goalCustomSave">应用</button>
+        </span>
       </div>
     </div>
 
@@ -1506,9 +1812,9 @@ function renderStudy() {
       <div class="drill-head">
         <div>
           <div class="section-label">快 速 刷 词</div>
-          <p class="hint">10 题一组，四选一，答完自动跳下一题。</p>
+          <p class="hint">10 题一组，四选一，支持键盘 1–4 秒选，答完自动跳下一题。</p>
         </div>
-        <span class="drill-note">当前词书 · ${esc(st.book)}</span>
+        <span class="drill-note">当前词书 · ${esc(meta.label)}</span>
       </div>
       <div class="drill-modes">
         <button class="drill-mode" type="button" id="startEn2ZhBtn">
@@ -1533,7 +1839,7 @@ function renderStudy() {
       <div class="section-label">学 习 统 计</div>
       <div class="stat-row">
         <div class="stat-mini"><b>${stats.learned}</b><span>累计学习</span></div>
-        <div class="stat-mini"><b>${stats.streak}</b><span>连续打卡</span></div>
+        <div class="stat-mini"><b>${stats.streak}</b><span>连续学习(天)</span></div>
         <div class="stat-mini"><b>${stats.todayNew}</b><span>今日新词</span></div>
         <div class="stat-mini"><b>${accText}</b><span>测验正确率</span></div>
       </div>
@@ -1546,24 +1852,9 @@ function renderStudy() {
       </div>
     </div>
 
-    <div class="study-opts card">
-      <div class="opts-row">
-        <div class="opts-label">选择词书</div>
-        <div class="book-chips">${STUDY_BOOKS.map((b) => `<button class="book-chip ${b.key === st.book ? 'on' : ''}" type="button" data-book="${b.key}">${b.label}</button>`).join('')}</div>
-      </div>
-      <div class="opts-row">
-        <div class="opts-label">每日新词</div>
-        <div class="goal-chips">${[10, 20, 30, 50].map((g) => `<button class="goal-chip ${g === st.goal ? 'on' : ''}" type="button" data-goal="${g}">${g} 个</button>`).join('')}</div>
-        <span class="goal-custom">
-          <input id="goalCustomInput" type="number" min="5" max="500" step="5" value="${st.goal}" aria-label="自定义每日新词数">
-          <button class="goal-apply" type="button" id="goalCustomSave">应用</button>
-        </span>
-      </div>
-    </div>
-
     ${bad.length ? `<div class="study-bad card">
       <div class="section-label">易 错 词<span class="bad-count">${bad.length} 个</span></div>
-      <div class="bad-words">${bad.slice(0, 10).map((w) => `<button class="bad-chip" type="button" data-review-word="${esc(w)}"><b>${esc(w)}</b><span>错 ${st.words[w].bad} 次</span></button>`).join('')}</div>
+      <div class="bad-words">${bad.slice(0, 12).map((w) => `<button class="bad-chip" type="button" data-review-word="${esc(w)}"><b>${esc(w)}</b><span>错 ${st.words[w].bad} 次</span></button>`).join('')}</div>
       <button class="btn ghost" id="reviewBadBtn" type="button">复习易错词</button>
     </div>` : ''}
   </div>`;
@@ -1579,11 +1870,12 @@ function startStudy(mode) {
   } else {
     const due = studyDueWords(st.book);
     const newLeft = Math.max(0, st.goal - st.newToday);
-    const fresh = studyPool(st.book).filter((w) => !st.words[w]).slice(0, newLeft);
-    queue = [...due, ...fresh];
+    let fresh = studyPool(st.book).filter((w) => !st.words[w] && !st.words[w.toLowerCase()]);
+    if (st.order === 'random') fresh = fresh.slice().sort(() => Math.random() - 0.5);
+    queue = [...due, ...fresh.slice(0, newLeft)];
   }
   if (!queue.length) {
-    toast(mode === 'review' ? '现在没有到期的词' : '今天的任务完成了');
+    toast(mode === 'review' ? '现在没有到期的词' : '这本词书今天的任务已完成');
     return;
   }
   ui.study = { queue, i: 0, flipped: false, mode: mode || 'mix', stats: { good: 0, fuzzy: 0, bad: 0 } };
@@ -1619,25 +1911,26 @@ function gradeStudy(word, rating) {
   if (ui.study) ui.study.stats[rating === 'bad' ? 'bad' : rating === 'fuzzy' ? 'fuzzy' : 'good'] += 1;
 }
 
-function addWordToBook(word) {
-  if (findEntryByText(word)) { toast('这个词已经在生词本里了'); return; }
-  const local = getLocal(word);
-  if (!local || !local.senses.length) { toast('本地词库没有这个词，先去查词页看看'); return; }
-  const senses = local.senses.slice(0, 3).map((x) => ({ pos: x.pos || '', m: x.m || '' }));
+function addWordToBook(word, extraTags = []) {
+  if (findEntryByText(word)) { toast('这个词已经在生词本里了'); return false; }
+  const info = getWordInfo(word, state.study && state.study.book);
+  if (!info.senses.length) { toast('本地词库没有这个词，先去查词页看看'); return false; }
+  const senses = info.senses.slice(0, 3).map((x) => ({ pos: x.pos || '', m: x.m || '' }));
   const entry = {
     id: uid(),
     type: 'word',
     text: word,
     zh: sensesToZh(senses),
     senses,
-    phonetic: local.phonetic || '',
-    exams: local.tags || [],
-    exam: (local.tags && local.tags[0]) || '',
-    forms: local.forms || [],
+    phonetic: info.phonetic || '',
+    exams: info.tags || [],
+    exam: (info.tags && info.tags[0]) || '',
+    forms: info.forms || [],
     defs: [],
     examples: [],
     audio: '',
-    note: '', tags: [],
+    note: info.polysemy ? `考研常考义：${info.polysemy}` : '',
+    tags: extraTags.slice(0, 8),
     starred: false,
     status: 'new',
     stage: 0,
@@ -1649,6 +1942,7 @@ function addWordToBook(word) {
   state.entries.unshift(entry);
   saveState();
   toast('已收进生词本');
+  return true;
 }
 
 function nextReviewText(ts) {
@@ -1674,24 +1968,26 @@ function renderStudySession(root) {
     return;
   }
   const st = state.study;
+  const meta = getBookMeta(st.book);
   const word = s.queue[s.i];
-  const local = getLocal(word);
-  const savedEntry = findEntryByText(word);
-  const senses = local && local.senses.length ? local.senses
-    : (savedEntry && savedEntry.senses && savedEntry.senses.length ? savedEntry.senses : []);
-  const phonetic = (local && local.phonetic) || (savedEntry && savedEntry.phonetic) || '';
-  const tags = (local && local.tags && local.tags.length ? local.tags : (savedEntry && savedEntry.exams) || []);
-  const rec = st.words[word];
+  const info = getWordInfo(word, st.book);
+  const senses = info.senses;
+  const phonetic = info.phonetic;
+  const tags = info.tags;
+  const rec = st.words[word] || st.words[word.toLowerCase()];
   const total = s.queue.length;
   const pct = Math.round((s.i / total) * 100);
   const modeLabel = s.mode === 'review' ? '复习' : s.mode === 'bad' ? '易错词' : (rec ? '复习' : '新词');
   const sensesHtml = senses.length
     ? `<ol class="sense-list center">${senses.map((x) => `<li><span class="pos-pill">${esc(posAbbr(x.pos))} ${esc(posLabel(x.pos))}</span><span class="sense-text">${esc(x.m)}</span></li>`).join('')}</ol>`
-    : `<div class="flash-zh">（本地词库暂无释义）</div>`;
-  const formsHtml = local && local.forms && local.forms.length
-    ? `<div class="forms">${local.forms.slice(0, 4).map((x) => `<span class="form-chip">${esc(x)}</span>`).join('')}</div>`
+    : `<div class="flash-zh">（暂无释义）</div>`;
+  const polyHtml = info.polysemy
+    ? `<div class="poly-box compact"><span class="poly-badge">考研真题常考义</span><span class="poly-text">${esc(info.polysemy)}</span></div>`
     : '';
-  if (local && !(word in studyEnrich)) ensureStudyEnrich(word);
+  const formsHtml = info.forms && info.forms.length
+    ? `<div class="forms">${info.forms.slice(0, 4).map((x) => `<span class="form-chip">${esc(x)}</span>`).join('')}</div>`
+    : '';
+  if (info.hasLocal && !(word in studyEnrich)) ensureStudyEnrich(word);
   const extra = studyEnrich[word];
   const extraDefs = extra && extra.defs && extra.defs.length
     ? `<div class="study-extra"><div class="se-label">英 文 释 义</div><ul>${extra.defs.filter((d) => d.text && d.text.trim()).slice(0, 2).map((d) => `<li>${esc(d.text)}</li>`).join('')}</ul></div>`
@@ -1708,6 +2004,7 @@ function renderStudySession(root) {
   const stageHtml = rec
     ? `<div class="flash-stage">记忆阶段 ${rec.stage} / ${MAX_STAGE}${rec.next ? ` · 下次 ${nextReviewText(rec.next)}` : ''}</div>`
     : '';
+  const alreadySaved = !!findEntryByText(word);
 
   root.innerHTML = `<div class="review-wrap">
     <div class="review-top">
@@ -1718,25 +2015,26 @@ function renderStudySession(root) {
     <div class="flashcard ${s.flipped ? 'flipped' : ''}" id="studyCard" tabindex="0" role="button" aria-label="点击翻面">
       <div class="flash-inner">
         <div class="face front">
-          <span class="chip">${esc(st.book)} · ${modeLabel}</span>
+          <span class="chip">${esc(meta.label)} · ${modeLabel}</span>
           <div class="flash-word">${esc(word)}</div>
           ${phonetic ? `<div class="flash-ph">/${esc(phonetic)}/</div>` : ''}
           <button class="icon-btn sm" type="button" id="studySpeak" aria-label="朗读">${ICONS.speaker}</button>
           <button class="btn ghost reveal-btn" type="button" id="studyReveal">显 示 释 义</button>
-          <div class="flash-hint">点卡片或按钮看释义</div>
+          <div class="flash-hint">空格翻面 · R 朗读 · S 收藏</div>
         </div>
         <div class="face back">
           ${sensesHtml}
+          ${polyHtml}
           ${formsHtml}
           ${tagsHtml}
           ${extraDefs}
           ${extraEx}
           ${stageHtml}
-          <button class="btn ghost study-add" type="button" id="studyAddBtn">收进生词本</button>
+          <button class="btn ghost study-add" type="button" id="studyAddBtn" ${alreadySaved ? 'disabled' : ''}>${alreadySaved ? '已在生词本' : '收进生词本 (S)'}</button>
           <div class="grade-inline">
-            <button class="btn g-bad" type="button" data-grade="bad">不认识</button>
-            <button class="btn g-fuzzy" type="button" data-grade="fuzzy">模糊</button>
-            <button class="btn g-good" type="button" data-grade="good">认识</button>
+            <button class="btn g-bad" type="button" data-grade="bad">1 不认识</button>
+            <button class="btn g-fuzzy" type="button" data-grade="fuzzy">2 模糊</button>
+            <button class="btn g-good" type="button" data-grade="good">3 认识</button>
           </div>
         </div>
       </div>
@@ -1747,17 +2045,16 @@ function renderStudySession(root) {
 /* 词义测验 */
 function startQuiz(mode = 'choice', poolOverride = null) {
   const st = state.study;
-  const learned = Object.keys(st.words).filter((w) => getLocal(w));
-  const base = poolOverride && poolOverride.length ? poolOverride : (learned.length >= 4 ? learned : studyPool(st.book));
-  const words = [...new Set(base)].filter((w) => getLocal(w)).sort(() => Math.random() - 0.5).slice(0, 10);
-  if (words.length < 4) { toast('先学几个词再来测验吧'); return; }
-  const senseOf = (w) => {
-    const l = getLocal(w);
-    if (!l || !l.senses.length) return '';
-    const p = l.senses.find((x) => x.pos === 'adj' || x.pos === 'v') || l.senses[0];
-    return p.m;
-  };
-  const allPool = studyPool(st.book).filter((w) => getLocal(w));
+  const bookPool = studyPool(st.book);
+  const poolSet = new Set(bookPool.map((w) => w.toLowerCase()));
+  const learnedInBook = Object.keys(st.words).filter((w) => poolSet.has(w.toLowerCase()) && senseOfWord(w, st.book));
+  const base = poolOverride && poolOverride.length
+    ? poolOverride
+    : (learnedInBook.length >= 6 ? learnedInBook : bookPool);
+  const words = [...new Set(base)].filter((w) => senseOfWord(w, st.book)).sort(() => Math.random() - 0.5).slice(0, 10);
+  if (words.length < 4) { toast('当前词书至少要有 4 个带释义的词才能刷题'); return; }
+  const senseOf = (w) => senseOfWord(w, st.book);
+  const allPool = bookPool.filter((w) => senseOf(w));
   const distractorPool = allPool.length >= 8 ? allPool : Object.keys(window.DICT || {});
   let items;
   if (mode === 'spell' || mode === 'dict') {
@@ -1771,7 +2068,7 @@ function startQuiz(mode = 'choice', poolOverride = null) {
       while (others.length < 3 && guard < 300) {
         guard++;
         const x = distractorPool[Math.floor(Math.random() * distractorPool.length)];
-        if (!x || x === w || others.includes(x)) continue;
+        if (!x || x.toLowerCase() === w.toLowerCase() || others.includes(x)) continue;
         const m = senseOf(x);
         if (m && m !== meaning) others.push(x);
       }
@@ -1787,7 +2084,7 @@ function startQuiz(mode = 'choice', poolOverride = null) {
       while (others.length < 3 && guard < 200) {
         guard++;
         const x = distractorPool[Math.floor(Math.random() * distractorPool.length)];
-        if (!x || x === w) continue;
+        if (!x || x.toLowerCase() === w.toLowerCase()) continue;
         const t = senseOf(x);
         if (t && t !== correct && !others.includes(t)) others.push(t);
       }
@@ -2053,14 +2350,12 @@ function todayIndex() {
   return Math.floor((d - start) / DAY);
 }
 
-function senseOfWord(w) {
-  const l = getLocal(w);
-  if (l && l.senses.length) {
-    const p = l.senses.find((x) => x.pos === 'adj' || x.pos === 'v') || l.senses[0];
+function senseOfWord(w, bookKey) {
+  const info = getWordInfo(w, bookKey);
+  if (info.senses && info.senses.length) {
+    const p = info.senses.find((x) => x.pos === 'adj' || x.pos === 'v') || info.senses[0];
     return p.m;
   }
-  const e = state.entries.find((x) => x.text.toLowerCase() === String(w).toLowerCase());
-  if (e && e.senses && e.senses.length) return e.senses[0].m;
   return '';
 }
 
@@ -2183,11 +2478,15 @@ function renderHub() {
     </div>
 
     <div class="card hub-card hub-reading wide">
-      <div class="section-label">阅 读 模 式</div>
-      <p class="hint">粘贴一段英文文章，点任意单词查释义、收藏。</p>
-      <textarea id="readerInput" placeholder="Paste an article here…">${esc(state.reader || '')}</textarea>
+      <div class="section-label">阅 读 模 式 · 真 题 精 读 提 词</div>
+      <p class="hint">粘贴考研/四六级真题阅读文章，可自动高亮考研高频词、点词即查，还能一键把文中生词打包成自定义词库去背。</p>
+      <div class="reader-samples">
+        <span class="preset-label">试读真题风格短文</span>
+        ${SAMPLE_PASSAGES.map((p, idx) => `<button class="chip" type="button" data-sample-passage="${idx}">${esc(p.title)}</button>`).join('')}
+      </div>
+      <textarea id="readerInput" placeholder="粘贴一段英文真题阅读或外刊文章…">${esc(state.reader || '')}</textarea>
       <div class="hub-actions">
-        <button class="btn primary" type="button" id="readerStartBtn">开始阅读</button>
+        <button class="btn primary" type="button" id="readerStartBtn">开始精读</button>
         ${state.reader ? '<button class="btn ghost" type="button" id="readerClear">清除文章</button>' : ''}
       </div>
     </div>
@@ -2291,11 +2590,68 @@ function renderVocab(root) {
 }
 
 /* 阅读模式 */
+const SAMPLE_PASSAGES = [
+  {
+    title: '考研风格 · AI与就业',
+    text: 'While skeptics warn that rapid automation may displace routine jobs and exacerbate income disparity, pragmatic economists contend that artificial intelligence could also foster productivity and generate unprecedented opportunities. To mitigate the inevitable disruption, policymakers must overhaul vocational curricula, bolster lifelong learning, and uphold transparent accountability rather than stifle innovation with arbitrary regulations.',
+  },
+  {
+    title: '考研风格 · 学术与出版',
+    text: 'For decades, prestigious journals have wielded immense authority over academic tenure and research funding. Yet critics remain ambivalent about a rigid system that can marginalize novel hypotheses and breed subtle bias. As open-access platforms proliferate, universities are scrutinizing traditional metrics to ensure that rigorous scholarship outweighs sheer publication volume.',
+  },
+  {
+    title: '六级阅读 · 城市与气候',
+    text: 'Rapid urbanization has strained aging infrastructure and made coastal cities increasingly vulnerable to extreme weather. However, resilient communities are adopting sustainable strategies: expanding renewable energy, restoring urban wetlands to cushion floods, and introducing incentives that encourage residents to curb carbon emissions.',
+  },
+];
+
+function extractReaderWords(mode = 'kaoyan') {
+  const text = String(state.reader || '').slice(0, 20000);
+  const tokens = text.match(/\b[A-Za-z][A-Za-z'’-]{2,}\b/g) || [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of tokens) {
+    const low = raw.toLowerCase();
+    let base = low;
+    if (!getLocal(base)) {
+      for (const cand of guessLemmas(base)) {
+        if (getLocal(cand)) { base = cand; break; }
+      }
+    }
+    if (seen.has(base)) continue;
+    const hit = mode === 'cet6'
+      ? CET6_CORE_SET.has(base)
+      : (KAOYAN_READING_SET.has(base) || !!getKaoyanPolysemy(base));
+    if (hit && getLocal(base)) {
+      seen.add(base);
+      out.push(base);
+    }
+  }
+  return out;
+}
+
 function renderReaderText() {
   const host = $('#readerArea');
   if (!host) return;
+  const hlMode = ui.readerHighlight || 'kaoyan';
+  const extracted = extractReaderWords(hlMode === 'cet6' ? 'cet6' : 'kaoyan');
+  const unsavedExtracted = extracted.filter((w) => !findEntryByText(w));
   host.innerHTML = `<div class="card reader-card">
-    <div class="reader-head"><div class="section-label">阅 读 中</div><span class="hint">点击单词查释义</span></div>
+    <div class="reader-head">
+      <div class="section-label" style="margin:0;border:0;padding:0">精 读 中</div>
+      <div class="reader-modes">
+        <button class="chip ${hlMode === 'kaoyan' ? 'on' : ''}" type="button" data-rhl="kaoyan">高亮考研阅读词</button>
+        <button class="chip ${hlMode === 'cet6' ? 'on' : ''}" type="button" data-rhl="cet6">高亮六级高频词</button>
+        <button class="chip ${hlMode === 'saved' ? 'on' : ''}" type="button" data-rhl="saved">高亮生词本</button>
+      </div>
+    </div>
+    ${extracted.length ? `<div class="reader-extract-bar">
+      <span>识别到 <b>${extracted.length}</b> 个${hlMode === 'cet6' ? '六级高频词' : '考研高频/常考词'}${unsavedExtracted.length ? `（${unsavedExtracted.length} 个未在生词本）` : '（已全部收录）'}</span>
+      <div class="hub-actions" style="margin:0">
+        <button class="btn ghost sm" type="button" id="readerToCustomBook">存为自定义词库</button>
+        <button class="btn ghost sm" type="button" id="readerBatchSave" ${unsavedExtracted.length ? '' : 'disabled'}>一键加入生词本</button>
+      </div>
+    </div>` : ''}
     <div class="reader-text" id="readerText"></div>
     <div id="readerPop"></div>
   </div>`;
@@ -2304,24 +2660,46 @@ function renderReaderText() {
   const parts = text.split(/(\b[A-Za-z][A-Za-z'’-]*\b)/);
   el.innerHTML = parts.map((seg) => {
     if (!/^[A-Za-z][A-Za-z'’-]*$/.test(seg)) return esc(seg);
-    const saved = findEntryByText(seg);
-    return `<span class="rword${saved ? ' saved' : ''}" data-rword="${esc(seg)}">${esc(seg)}</span>`;
+    const low = seg.toLowerCase();
+    let base = low;
+    if (!getLocal(base)) {
+      for (const cand of guessLemmas(base)) { if (getLocal(cand)) { base = cand; break; } }
+    }
+    const saved = findEntryByText(seg) || findEntryByText(base);
+    let hl = false;
+    if (hlMode === 'saved') hl = !!saved;
+    else if (hlMode === 'cet6') hl = CET6_CORE_SET.has(base);
+    else hl = KAOYAN_READING_SET.has(base);
+    return `<span class="rword${hl ? ' saved' : ''}" data-rword="${esc(seg)}">${esc(seg)}</span>`;
   }).join('');
 }
 
 function showReaderPop(word) {
   const pop = $('#readerPop');
   if (!pop) return;
-  const local = getLocal(word);
-  const saved = findEntryByText(word);
+  let local = getLocal(word);
+  let baseWord = word;
+  if (!local) {
+    for (const cand of guessLemmas(word)) {
+      const l = getLocal(cand);
+      if (l) { local = l; baseWord = cand; break; }
+    }
+  }
+  const saved = findEntryByText(word) || findEntryByText(baseWord);
   const senses = local ? local.senses : (saved ? saved.senses : []);
+  const poly = getKaoyanPolysemy(baseWord);
   const zh = senses.length ? senses.map((x) => `${posLabel(x.pos)} ${x.m}`).join('；') : '本地词库没有这个词';
   pop.innerHTML = `<div class="reader-pop">
-    <div class="rp-head"><b>${esc(word)}</b>${local && local.phonetic ? `<span class="phonetic">/${esc(local.phonetic)}/</span>` : ''}</div>
+    <div class="rp-head">
+      <b>${esc(baseWord)}</b>
+      ${baseWord.toLowerCase() !== word.toLowerCase() ? `<span class="chip">原文 ${esc(word)}</span>` : ''}
+      ${local && local.phonetic ? `<span class="phonetic">/${esc(local.phonetic)}/</span>` : ''}
+    </div>
     <div class="rp-zh">${esc(zh)}</div>
+    ${poly ? `<div class="poly-box compact" style="margin:6px 0 10px"><span class="poly-badge">考研常考义</span><span class="poly-text">${esc(poly)}</span></div>` : ''}
     <div class="hub-actions">
-      <button class="btn ghost" type="button" id="readerPopSpeak">朗读</button>
-      ${saved ? '<span class="saved-note">已在生词本</span>' : `<button class="btn primary" type="button" id="readerPopSave" ${local ? '' : 'disabled'}>收进生词本</button>`}
+      <button class="btn ghost" type="button" id="readerPopSpeak" data-rpword="${esc(baseWord)}">朗读</button>
+      ${saved ? '<span class="saved-note">已在生词本</span>' : `<button class="btn primary" type="button" id="readerPopSave" data-rpword="${esc(baseWord)}" ${local ? '' : 'disabled'}>收进生词本</button>`}
       <button class="btn ghost" type="button" id="readerPopClose">关闭</button>
     </div>
   </div>`;
@@ -2345,19 +2723,7 @@ function last7Days() {
 }
 
 function calcStreak() {
-  const days = new Set();
-  for (const e of state.entries) {
-    days.add(todayKey(new Date(e.createdAt)));
-    if (e.lastReview) days.add(todayKey(new Date(e.lastReview)));
-  }
-  let streak = 0;
-  const d = new Date();
-  if (!days.has(todayKey(d))) d.setDate(d.getDate() - 1);
-  while (days.has(todayKey(d))) {
-    streak++;
-    d.setDate(d.getDate() - 1);
-  }
-  return streak;
+  return studyStreak();
 }
 
 function renderStats() {
@@ -2413,12 +2779,13 @@ function renderStats() {
     </div>`;
   const stt = studyStats();
   const stAcc = stt.acc === null ? '—' : stt.acc + '%';
+  const curBookLabel = getBookMeta(state.study.book).label;
   $('#statsRoot').innerHTML += `
     <div class="card" style="margin-top:16px">
-      <div class="card-head"><h3>背单词</h3><span class="muted">当前词书：${esc(state.study.book)}</span></div>
+      <div class="card-head"><h3>背单词</h3><span class="muted">当前词书：${esc(curBookLabel)}</span></div>
       <div class="status-row">
         <span>累计学习 <b>${stt.learned}</b></span>
-        <span>连续打卡 <b>${stt.streak}</b> 天</span>
+        <span>连续学习 <b>${stt.streak}</b> 天</span>
         <span>今日新词 <b>${stt.todayNew}</b></span>
         <span>今日复习 <b>${stt.todayReview}</b></span>
         <span>测验正确率 <b>${stAcc}</b></span>
@@ -2428,9 +2795,18 @@ function renderStats() {
 
 /* ---------------- 导出 / 导入 / 分享 ---------------- */
 function exportJSON() {
-  const data = { version: 1, app: '拾词', exportedAt: new Date().toISOString(), entries: state.entries, history: state.history, settings: state.settings, study: state.study };
+  const data = {
+    version: 1,
+    app: '拾词',
+    exportedAt: new Date().toISOString(),
+    entries: state.entries,
+    history: state.history,
+    settings: state.settings,
+    study: state.study,
+    customBooks: state.customBooks || [],
+  };
   download(`拾词-备份-${todayKey()}.json`, JSON.stringify(data, null, 2), 'application/json');
-  toast('备份文件已下载');
+  toast('备份文件已下载（含生词本与自定义词库）');
 }
 
 const csvCell = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
@@ -2520,25 +2896,37 @@ function parseDelimited(text) {
   return rows;
 }
 
-// TXT：每行一个词，支持 英文,中文 / 英文 中文 / 中文 英文 / 只有英文
+// TXT：每行一个词，支持 英文,中文 / 英文 中文，中文 / 中文 英文 / 只有英文
 function parseTxtLines(text) {
   const rows = [];
   for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = raw.replace(/^﻿/, '').trim();
+    const line = raw.replace(/^\ufeff/, '').trim();
     if (!line || line.startsWith('#') || line.startsWith('//')) continue;
-    let parts = line.split(/\t+/).map((x) => x.trim()).filter(Boolean);
-    if (parts.length < 2) parts = line.split(/\s*[,，;；|]\s*/).map((x) => x.trim()).filter(Boolean);
     let word = '';
     let zh = '';
-    if (parts.length >= 2) {
-      word = parts[0];
-      zh = parts.slice(1).join(' ');
+    // 1) 优先处理制表符分隔
+    const tabParts = line.split(/\t+/).map((x) => x.trim()).filter(Boolean);
+    if (tabParts.length >= 2) {
+      word = tabParts[0];
+      zh = tabParts.slice(1).join(' ');
     } else {
-      const enFirst = line.match(/^([A-Za-z][A-Za-z'’\- ]*?)\s+([一-鿿].*)$/);
-      const zhFirst = line.match(/^([一-鿿][^A-Za-z]*?)\s+([A-Za-z][A-Za-z'’\- ]*)$/);
-      if (enFirst) { word = enFirst[1].trim(); zh = enFirst[2].trim(); }
-      else if (zhFirst) { word = zhFirst[2].trim(); zh = zhFirst[1].trim(); }
-      else word = line;
+      // 2) 检查是否形如 "mitigate 缓解，减轻"（英文开头 + 空白 + 中文），避免被释义里的中文逗号切错
+      const enSpaceZh = line.match(/^([A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*){0,3})\s+([一-鿿].*)$/);
+      const zhSpaceEn = line.match(/^([一-鿿][^A-Za-z]*?)\s+([A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*){0,3})$/);
+      // 3) 检查是否用逗号/分号/竖线分隔（只在首个分隔符处切开，保留释义内的逗号）
+      const delimMatch = line.match(/^([^,，;；|]+?)\s*[,，;；|]\s*(.+)$/);
+      if (enSpaceZh) {
+        word = enSpaceZh[1].trim();
+        zh = enSpaceZh[2].trim();
+      } else if (delimMatch && !(/[A-Za-z]/.test(delimMatch[1]) && /[一-鿿]/.test(delimMatch[1]))) {
+        word = delimMatch[1].trim();
+        zh = delimMatch[2].trim();
+      } else if (zhSpaceEn) {
+        word = zhSpaceEn[2].trim();
+        zh = zhSpaceEn[1].trim();
+      } else {
+        word = line;
+      }
     }
     if (word) rows.push([word, zh]);
   }
@@ -2635,9 +3023,19 @@ function importFile(file) {
           state.entries.push(normalizeEntry(item));
           added++;
         }
+        if (Array.isArray(data.customBooks)) {
+          const existingCbIds = new Set((state.customBooks || []).map((b) => b.id));
+          for (const cb of normalizeCustomBooks(data.customBooks)) {
+            if (!existingCbIds.has(cb.id)) {
+              state.customBooks.push(cb);
+              existingCbIds.add(cb.id);
+            }
+          }
+        }
         saveState();
         renderBook();
-        toast(`导入了 ${added} 个词`);
+        if (ui.tab === 'study') renderStudy();
+        toast(`导入了 ${added} 个词${Array.isArray(data.customBooks) && data.customBooks.length ? '（含自定义词库）' : ''}`);
         return;
       }
       const isCsv = /\.(csv|tsv)$/i.test(file.name) || text.includes('\t') || text.includes(',');
@@ -2651,6 +3049,409 @@ function importFile(file) {
     }
   };
   reader.readAsText(file);
+}
+
+/* ---------------- 自定义词库导入 & 词书词表浏览 ---------------- */
+function parseCustomWordbookText(raw, filename = '') {
+  const text = String(raw || '').replace(/^\ufeff/, '').trim();
+  if (!text) return { items: [], matchedLocal: 0, customMeaningOnly: 0, noMeaning: 0 };
+
+  let pairs = [];
+  if (/\.json$/i.test(filename) || text.startsWith('[') || text.startsWith('{')) {
+    try {
+      const data = JSON.parse(text);
+      const arr = Array.isArray(data) ? data : (data.items || data.words || data.entries || []);
+      if (Array.isArray(arr)) {
+        for (const it of arr) {
+          if (typeof it === 'string') pairs.push([it, '', '']);
+          else if (it && (it.w || it.word || it.text)) {
+            pairs.push([it.w || it.word || it.text, it.zh || it.meaning || it.definition || '', it.ph || it.phonetic || '']);
+          }
+        }
+      }
+    } catch (e) { /* fallback to line parser */ }
+  }
+
+  if (!pairs.length) {
+    const isCsv = /\.(csv|tsv)$/i.test(filename) || (text.includes('\t') && text.split(/\r?\n/).length > 1);
+    if (isCsv) {
+      const rows = rowsToVocab(parseDelimited(text));
+      pairs = rows.map((r) => [r[0], r[1] || '', r[2] || '']);
+    } else {
+      for (const rawLine of text.split(/\r?\n/)) {
+        let line = rawLine.replace(/^\ufeff/, '').trim();
+        if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+        // 清洗常见列表编号：1. / 12) / (3) / • / -
+        line = line.replace(/^(?:\(?\d{1,5}\)?[\.\)、\s]+|[•·\-*]\s+)/, '').trim();
+        if (!line) continue;
+        // 提取可能夹在中间的音标 /.../ 或 [...]
+        let ph = '';
+        const phMatch = line.match(/\s+[\/\[]([^\/\[\]]{1,40})[\/\]]\s*/);
+        if (phMatch && /[ˈˌəɪʊæɑɔɛʌɜːa-z]/i.test(phMatch[1])) {
+          ph = phMatch[1].trim();
+          line = line.replace(phMatch[0], ' ').trim();
+        }
+        const parsed = parseTxtLines(line);
+        if (parsed.length) pairs.push([parsed[0][0], parsed[0][1] || '', ph]);
+      }
+    }
+  }
+
+  const seen = new Set();
+  const items = [];
+  let matchedLocal = 0;
+  let customMeaningOnly = 0;
+  let noMeaning = 0;
+  for (let [w, zh, ph] of pairs) {
+    w = String(w || '').trim().replace(/\s+/g, ' ');
+    zh = String(zh || '').trim();
+    ph = String(ph || '').trim();
+    if (!w) continue;
+    if (/[一-鿿]/.test(w) && /^[A-Za-z]/.test(zh)) { const tmp = w; w = zh; zh = tmp; }
+    // 跳过表头行
+    if (/^(word|单词|英文|vocabulary|term)$/i.test(w)) continue;
+    const key = w.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let local = getLocal(w);
+    if (!local) {
+      for (const cand of guessLemmas(w)) {
+        const l = getLocal(cand);
+        if (l) { local = l; break; }
+      }
+    }
+    if (local) matchedLocal++;
+    else if (zh) customMeaningOnly++;
+    else noMeaning++;
+    items.push({ w: w.slice(0, 80), zh: zh.slice(0, 240), ph: ph.slice(0, 60) });
+  }
+  return { items, matchedLocal, customMeaningOnly, noMeaning };
+}
+
+function updateImportBookPreview() {
+  const ta = $('#cbText');
+  const box = $('#cbPreview');
+  const btn = $('#cbSubmit');
+  if (!ta || !box || !btn) return;
+  const res = parseCustomWordbookText(ta.value, ta.dataset.filename || '');
+  if (!res.items.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+    btn.disabled = true;
+    return;
+  }
+  btn.disabled = false;
+  box.hidden = false;
+  const sample = res.items.slice(0, 8).map((it) => `<span class="chip">${esc(it.w)}</span>`).join('');
+  box.innerHTML = `<div class="cb-prev-stat">
+      识别到 <b>${res.items.length}</b> 个词：
+      <span>${res.matchedLocal} 个自动匹配本地音标与释义</span>
+      ${res.customMeaningOnly ? ` · <span>${res.customMeaningOnly} 个使用你提供的中文释义</span>` : ''}
+      ${res.noMeaning ? ` · <span class="warn-txt">${res.noMeaning} 个暂无本地释义（建议补中文）</span>` : ''}
+    </div>
+    <div class="chips" style="margin-top:8px">${sample}${res.items.length > 8 ? `<span class="hint" style="margin:0">等共 ${res.items.length} 词</span>` : ''}</div>`;
+}
+
+function openImportBookModal(prefillName = '', prefillWords = '') {
+  const modal = $('#importBookModal');
+  if (!modal) return;
+  const nameInput = $('#cbName');
+  const ta = $('#cbText');
+  if (nameInput) nameInput.value = prefillName || '';
+  if (ta) {
+    ta.value = prefillWords || '';
+    ta.dataset.filename = '';
+  }
+  updateImportBookPreview();
+  modal.hidden = false;
+  setTimeout(() => (prefillWords ? nameInput : ta)?.focus(), 40);
+}
+
+function closeImportBookModal() {
+  const modal = $('#importBookModal');
+  if (modal) modal.hidden = true;
+}
+
+function createCustomWordbook() {
+  const nameInput = $('#cbName');
+  const ta = $('#cbText');
+  const parsed = parseCustomWordbookText(ta ? ta.value : '', (ta && ta.dataset.filename) || '');
+  if (!parsed.items.length) { toast('请先上传文件或粘贴单词列表'); return; }
+  const name = ((nameInput && nameInput.value) || '').trim() || `自定义词库 ${shortDate(Date.now())}`;
+  const book = {
+    id: 'cb_' + uid(),
+    name: name.slice(0, 28),
+    createdAt: Date.now(),
+    items: parsed.items,
+  };
+  state.customBooks = state.customBooks || [];
+  state.customBooks.unshift(book);
+  state.study.book = 'custom:' + book.id;
+  saveState();
+  closeImportBookModal();
+  switchTab('study');
+  toast(`已导入词书「${book.name}」（共 ${book.items.length} 词）`);
+}
+
+function exportCustomBookCSV(bookKey) {
+  const meta = getBookMeta(bookKey);
+  if (!meta || !meta.isCustom || !meta.customBook) return;
+  const head = ['单词', '释义', '音标'];
+  const rows = meta.customBook.items.map((it) => {
+    const info = getWordInfo(it.w, bookKey);
+    return [it.w, it.zh || sensesToZh(info.senses), it.ph || info.phonetic];
+  });
+  const csv = '\ufeff' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
+  download(`拾词-词库-${meta.label}.csv`, csv, 'text/csv;charset=utf-8');
+  toast('自定义词库 CSV 已导出');
+}
+
+function openWordbookViewer(bookKey) {
+  const modal = $('#wordbookViewerModal');
+  if (!modal) return;
+  ui.wbViewer = { book: bookKey || state.study.book, q: '', page: 0 };
+  const inp = $('#wbViewerSearch');
+  if (inp) inp.value = '';
+  renderWordbookViewer();
+  modal.hidden = false;
+  setTimeout(() => inp && inp.focus(), 40);
+}
+
+function closeWordbookViewer() {
+  const modal = $('#wordbookViewerModal');
+  if (modal) modal.hidden = true;
+}
+
+function renderWordbookViewer() {
+  const v = ui.wbViewer;
+  if (!v || !v.book) return;
+  const meta = getBookMeta(v.book);
+  const all = studyPool(v.book);
+  const q = (v.q || '').trim().toLowerCase();
+  const filtered = q
+    ? all.filter((w) => {
+        if (w.toLowerCase().includes(q)) return true;
+        const info = getWordInfo(w, v.book);
+        return sensesToZh(info.senses).toLowerCase().includes(q) || (info.polysemy || '').toLowerCase().includes(q);
+      })
+    : all;
+  const PAGE_SIZE = 40;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  v.page = Math.max(0, Math.min(v.page, totalPages - 1));
+  const slice = filtered.slice(v.page * PAGE_SIZE, (v.page + 1) * PAGE_SIZE);
+
+  const title = $('#wbViewerTitle');
+  const metaEl = $('#wbViewerMeta');
+  if (title) title.textContent = `词 表 · ${meta.label}`;
+  if (metaEl) metaEl.textContent = q ? `匹配 ${filtered.length} / ${all.length} 词` : `共 ${all.length} 词`;
+
+  const list = $('#wbViewerList');
+  if (list) {
+    if (!slice.length) {
+      list.innerHTML = '<div class="empty" style="padding:36px 16px"><strong>没有匹配的单词</strong>换个关键词试试</div>';
+    } else {
+      list.innerHTML = slice.map((w) => {
+        const info = getWordInfo(w, v.book);
+        const saved = !!findEntryByText(w);
+        const learned = !!(state.study.words[w] || state.study.words[w.toLowerCase()]);
+        const zh = info.senses.length ? info.senses.slice(0, 2).map((s) => `${posAbbr(s.pos)} ${s.m}`).join('；') : '（暂无释义）';
+        return `<div class="wb-item">
+          <div class="wb-item-main">
+            <div class="wb-item-head">
+              <button class="wb-word-btn" type="button" data-wb-lookup="${esc(w)}">${esc(w)}</button>
+              ${info.phonetic ? `<span class="dph">/${esc(info.phonetic)}/</span>` : ''}
+              ${learned ? '<span class="chip">已学</span>' : ''}
+            </div>
+            <div class="wb-item-zh">${esc(zh)}</div>
+            ${info.polysemy ? `<div class="wb-item-poly">常考义：${esc(info.polysemy)}</div>` : ''}
+          </div>
+          <div class="wb-item-acts">
+            <button class="icon-btn sm" type="button" data-wb-speak="${esc(w)}" aria-label="朗读">${ICONS.speaker}</button>
+            <button class="btn ghost sm" type="button" data-wb-save="${esc(w)}" ${saved ? 'disabled' : ''}>${saved ? '已收' : '+ 生词本'}</button>
+          </div>
+        </div>`;
+      }).join('');
+    }
+  }
+
+  const pager = $('#wbViewerPager');
+  if (pager) {
+    pager.innerHTML = totalPages > 1
+      ? `<button class="btn ghost sm" type="button" id="wbPrev" ${v.page <= 0 ? 'disabled' : ''}>上一页</button>
+         <span>${v.page + 1} / ${totalPages}</span>
+         <button class="btn ghost sm" type="button" id="wbNext" ${v.page >= totalPages - 1 ? 'disabled' : ''}>下一页</button>`
+      : '';
+  }
+}
+
+/* ---------------- 跨设备扫码同步 & PWA 安装 ---------------- */
+function getSyncBaseUrl() {
+  if (location.protocol === 'file:') return 'https://zjsbig.github.io/shici/';
+  return location.origin + location.pathname;
+}
+
+function setSyncTab(tab) {
+  ui.sync.tab = tab === 'recv' ? 'recv' : 'send';
+  $$('[data-sync-tab]').forEach((b) => b.classList.toggle('on', b.getAttribute('data-sync-tab') === ui.sync.tab));
+  const sp = $('#syncSendPane');
+  const rp = $('#syncRecvPane');
+  if (sp) sp.hidden = ui.sync.tab !== 'send';
+  if (rp) rp.hidden = ui.sync.tab !== 'recv';
+  if (ui.sync.tab === 'send') refreshSyncQR();
+}
+
+function openSyncModal(tab = 'send') {
+  const modal = $('#syncModal');
+  if (!modal) return;
+  modal.hidden = false;
+  setSyncTab(tab);
+}
+
+function closeSyncModal() {
+  const modal = $('#syncModal');
+  if (modal) modal.hidden = true;
+  if (location.hash.startsWith('#sync=')) {
+    history.replaceState(null, '', '#' + (ui.tab || 'lookup'));
+  }
+}
+
+async function refreshSyncQR() {
+  if (!window.ShiciSync) return;
+  const opts = {
+    entries: $('#syncOptEntries') ? $('#syncOptEntries').checked : true,
+    study: $('#syncOptStudy') ? $('#syncOptStudy').checked : true,
+    customBooks: $('#syncOptCustom') ? $('#syncOptCustom').checked : true,
+    recentDays: $('#syncOptRecent') && $('#syncOptRecent').checked ? 30 : 0,
+  };
+  const canvas = $('#syncQrCanvas');
+  const frame = $('#syncQrFrame');
+  const fb = $('#syncQrFallback');
+  const meta = $('#syncQrMeta');
+  const localTip = $('#syncLocalTip');
+  const saveBtn = $('#syncSaveQrBtn');
+  if (localTip) localTip.hidden = !(location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.protocol === 'file:');
+
+  const hasAny = (opts.entries && state.entries.length > 0)
+    || (opts.study && Object.keys(state.study.words || {}).length > 0)
+    || (opts.customBooks && (state.customBooks || []).length > 0);
+
+  try {
+    const res = await window.ShiciSync.encodeStateToken(state, opts);
+    const url = getSyncBaseUrl() + '#sync=' + res.token;
+    ui.sync.token = res.token;
+    ui.sync.url = url;
+
+    if (!hasAny) {
+      if (frame) frame.hidden = true;
+      if (fb) {
+        fb.hidden = false;
+        fb.textContent = '本机还没有生词、背词进度或自定义词库。先收藏几个词或背一轮单词，再回来扫码同步吧。';
+      }
+      if (meta) meta.textContent = '暂无可同步内容';
+      if (saveBtn) saveBtn.disabled = true;
+      ui.sync.qrOk = false;
+      return;
+    }
+
+    // 超过 2100 字符时二维码过密不易扫，引导改用同步链接或勾选缩小范围
+    const qr = url.length <= 2100 && canvas ? window.ShiciSync.renderQRToCanvas(canvas, url, { size: 248 }) : null;
+    if (qr) {
+      if (frame) frame.hidden = false;
+      if (fb) fb.hidden = true;
+      if (meta) meta.textContent = `压缩后 ${res.compressedBytes} 字节 · 二维码 V${qr.version}-${qr.level} · 手机相机/微信扫码即合并`;
+      if (saveBtn) saveBtn.disabled = false;
+      ui.sync.qrOk = true;
+    } else {
+      if (frame) frame.hidden = true;
+      if (fb) {
+        fb.hidden = false;
+        fb.innerHTML = `当前勾选的数据压缩后约 <b>${res.compressedBytes}</b> 字节，超过单个二维码最佳识别容量。<br>建议勾选「<b>仅最近 30 天</b>」或取消部分勾选项，或者直接点下方「<b>复制同步链接</b>」发到微信文件传输助手，在手机点开即合并。`;
+      }
+      if (meta) meta.textContent = `链接总长 ${url.length} 字符 · 推荐使用同步链接或 JSON 备份`;
+      if (saveBtn) saveBtn.disabled = true;
+      ui.sync.qrOk = false;
+    }
+  } catch (e) {
+    console.error(e);
+    if (meta) meta.textContent = '生成同步码失败：' + (e.message || '未知错误');
+  }
+}
+
+async function copyTextSafe(text, okMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(okMsg);
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    toast(okMsg);
+  }
+}
+
+async function parseIncomingSyncInput(raw) {
+  const box = $('#syncInPreview');
+  if (!box || !window.ShiciSync) return;
+  try {
+    const payload = await window.ShiciSync.decodeStateToken(raw);
+    const info = window.ShiciSync.inspectIncoming(payload, state);
+    ui.sync.incoming = payload;
+    box.hidden = false;
+    box.innerHTML = `<div class="sync-preview-title">已解析来自${info.fromName ? `「${esc(info.fromName)}」的` : '其他设备的'}同步数据</div>
+      <div class="sync-preview-list">
+        · 生词本：共 <b>${info.totalEntries}</b> 词（其中 <b>${info.newEntries}</b> 个为本机新词）<br>
+        · 背单词进度：<b>${info.studyWords}</b> 条学习记录<br>
+        · 自定义词库：<b>${info.customBooks}</b> 本
+      </div>
+      <p class="hint" style="margin:6px 0 0">采用智能合并：保留两边更靠后的记忆进度、合并笔记与标签，不会覆盖丢失本机已有单词。</p>
+      <div class="sync-preview-acts">
+        <button class="btn primary" type="button" id="syncConfirmMergeBtn">确认合并到本机</button>
+        <button class="btn ghost" type="button" id="syncCancelMergeBtn">取消</button>
+      </div>`;
+  } catch (e) {
+    ui.sync.incoming = null;
+    box.hidden = false;
+    box.innerHTML = `<div class="sync-preview-title">无法识别</div><div class="sync-preview-list">${esc(e.message || '请确认粘贴的是完整的拾词同步链接或口令')}</div>`;
+  }
+}
+
+function applyIncomingMerge() {
+  if (!ui.sync.incoming || !window.ShiciSync) return;
+  const res = window.ShiciSync.mergeIncoming(ui.sync.incoming, state, {
+    getLocal, sensesToZh, normalizeEntry, uid,
+  });
+  ui.sync.incoming = null;
+  saveState();
+  if (ui.tab === 'book') renderBook();
+  if (ui.tab === 'study') renderStudy();
+  if (ui.tab === 'hub') renderHub();
+  if (ui.tab === 'review') renderReview();
+  if (ui.tab === 'stats') renderStats();
+  renderSideRail();
+  const box = $('#syncInPreview');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+  const ta = $('#syncInText');
+  if (ta) ta.value = '';
+  closeSyncModal();
+  const parts = [];
+  if (res.addedEntries) parts.push(`新增生词 ${res.addedEntries}`);
+  if (res.updatedEntries) parts.push(`更新生词 ${res.updatedEntries}`);
+  if (res.mergedStudy) parts.push(`合并背词进度 ${res.mergedStudy}`);
+  if (res.mergedBooks) parts.push(`合并自定义词库 ${res.mergedBooks}`);
+  toast(parts.length ? `同步完成：${parts.join('，')}` : '两边数据已经是一致的');
+}
+
+function checkHashSync() {
+  const m = (location.hash || '').match(/^#sync=([A-Za-z0-9\-_]+)/);
+  if (!m) return false;
+  openSyncModal('recv');
+  const ta = $('#syncInText');
+  if (ta) ta.value = location.href;
+  parseIncomingSyncInput(m[1]);
+  return true;
 }
 
 async function copyShareLink() {
@@ -2681,30 +3482,44 @@ function updateBadges() {
   checkAchievements(false);
 }
 
-// 查词页右侧的小卡片：今日复习 / 连续学习
+// 查词页右侧的小卡片：今日复习 / 连续学习（打通生词本与词书数据）
 function renderSideRail() {
   const dueEl = $('#sideDue');
   if (!dueEl) return;
-  dueEl.textContent = dueEntries().length;
+  const bookDue = dueEntries().length;
+  const studyDue = studyDueWords(state.study.book).length;
+  const totalDue = bookDue + studyDue;
+  dueEl.textContent = totalDue;
+  const dueSub = $('#sideDueSub');
+  if (dueSub) {
+    dueSub.textContent = totalDue
+      ? `生词本 ${bookDue} · 词书 ${studyDue}`
+      : '今日到期词已清空';
+  }
   const streakEl = $('#sideStreak');
   if (streakEl) streakEl.textContent = calcStreak();
   const dots = $('#sideDots');
   if (!dots) return;
   renderSideQuote();
+  const activeDays = allActiveDays();
   dots.innerHTML = '';
   for (let i = 6; i >= 0; i--) {
     const d = new Date();
     d.setDate(d.getDate() - i);
     const k = todayKey(d);
-    const on = state.entries.some((e) => todayKey(new Date(e.createdAt)) === k
-      || (e.lastReview && todayKey(new Date(e.lastReview)) === k));
     const s = document.createElement('span');
-    s.className = 'dot' + (on ? ' on' : '');
+    s.className = 'dot' + (activeDays.has(k) ? ' on' : '');
+    s.title = k;
     dots.appendChild(s);
   }
 }
 
 function switchTab(name) {
+  if (ui.tab === 'hub' && name !== 'hub') {
+    ui.challengeQuiz = null;
+    ui.vocabQuiz = null;
+  }
+  hideSearchSuggest();
   ui.tab = name;
   $$('.tab').forEach((b) => {
     const on = b.dataset.tab === name;
@@ -2726,26 +3541,76 @@ function switchTab(name) {
 function bindEvents() {
   $('#searchForm').addEventListener('submit', (e) => {
     e.preventDefault();
+    hideSearchSuggest();
     const q = $('#q').value.trim();
     if (!q) { $('#q').focus(); return; }
     doLookup(q);
   });
 
-  // Safari 里输入框内的回车不一定触发表单提交，显式处理一次
-  $('#q').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+  // 搜索实时联想 + 键盘导航
+  const qInput = $('#q');
+  const sugBox = $('#searchSuggest');
+  if (qInput) {
+    qInput.addEventListener('input', debounce(() => {
+      renderSearchSuggest(qInput.value);
+    }, 90));
+    qInput.addEventListener('focus', () => {
+      if (qInput.value.trim()) renderSearchSuggest(qInput.value);
+    });
+    qInput.addEventListener('keydown', (e) => {
+      if (sugBox && !sugBox.hidden && ui.suggestItems.length) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const n = ui.suggestItems.length;
+          ui.suggestIdx = e.key === 'ArrowDown'
+            ? (ui.suggestIdx + 1) % n
+            : (ui.suggestIdx - 1 + n) % n;
+          sugBox.querySelectorAll('.sug-item').forEach((el, idx) => el.classList.toggle('on', idx === ui.suggestIdx));
+          return;
+        }
+        if (e.key === 'Enter' && ui.suggestIdx >= 0 && ui.suggestItems[ui.suggestIdx]) {
+          e.preventDefault();
+          const chosen = ui.suggestItems[ui.suggestIdx].word;
+          hideSearchSuggest();
+          doLookup(chosen);
+          return;
+        }
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        hideSearchSuggest();
+        const q = qInput.value.trim();
+        if (q) doLookup(q);
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (sugBox && !sugBox.hidden) hideSearchSuggest();
+        else resetLookup();
+      }
+    });
+  }
+  if (sugBox) {
+    sugBox.addEventListener('mousedown', (e) => {
+      const item = e.target.closest('[data-sug-word]');
+      if (!item) return;
       e.preventDefault();
-      const q = $('#q').value.trim();
-      if (q) doLookup(q);
-    }
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      resetLookup();
-    }
+      const w = item.getAttribute('data-sug-word');
+      hideSearchSuggest();
+      doLookup(w);
+    });
+  }
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.search-wrap')) hideSearchSuggest();
   });
 
   $$('.tab').forEach((b) => b.addEventListener('click', () => {
     if (b.dataset.tab === 'lookup' && ui.tab === 'lookup') { resetLookup(); return; }
+    if (b.dataset.tab === 'hub' && ui.tab === 'hub' && (ui.challengeQuiz || ui.vocabQuiz)) {
+      ui.challengeQuiz = null; ui.vocabQuiz = null; renderHub(); return;
+    }
+    if (b.dataset.tab === 'study' && ui.tab === 'study' && (ui.study || ui.quiz)) {
+      ui.study = null; ui.quiz = null; renderStudy(); return;
+    }
     switchTab(b.dataset.tab);
   }));
   const brandEl = document.querySelector('.brand');
@@ -2756,7 +3621,11 @@ function bindEvents() {
   }
 
   const sideBtn = $('#sideReviewBtn');
-  if (sideBtn) sideBtn.addEventListener('click', () => switchTab('review'));
+  if (sideBtn) sideBtn.addEventListener('click', () => {
+    if (dueEntries().length > 0) switchTab('review');
+    else if (studyDueWords(state.study.book).length > 0) { switchTab('study'); startStudy('review'); }
+    else switchTab('review');
+  });
   const sideQuoteNext = $('#sideQuoteNext');
   if (sideQuoteNext) sideQuoteNext.addEventListener('click', () => { ui.quoteOffset += 1; renderSideRail(); });
   const sideQuoteSpeak = $('#sideQuoteSpeak');
@@ -2768,6 +3637,37 @@ function bindEvents() {
   // 背单词
   const studyRoot = $('#studyRoot');
   if (studyRoot) studyRoot.addEventListener('click', (e) => {
+    if (e.target.closest('#openImportBookBtn') || e.target.closest('#openImportBookTopBtn')) {
+      openImportBookModal();
+      return;
+    }
+    if (e.target.closest('#openWbViewerBtn')) {
+      openWordbookViewer(state.study.book);
+      return;
+    }
+    if (e.target.closest('#exportCustomBookBtn')) {
+      exportCustomBookCSV(state.study.book);
+      return;
+    }
+    if (e.target.closest('#deleteCustomBookBtn')) {
+      const meta = getBookMeta(state.study.book);
+      if (meta && meta.isCustom && confirm(`确定删除自定义词库「${meta.label}」吗？`)) {
+        const id = state.study.book.slice(7);
+        state.customBooks = (state.customBooks || []).filter((b) => b.id !== id);
+        state.study.book = '考研真题阅读';
+        saveState();
+        renderStudy();
+        toast('已删除自定义词库');
+      }
+      return;
+    }
+    const orderBtn = e.target.closest('[data-order]');
+    if (orderBtn) {
+      state.study.order = orderBtn.getAttribute('data-order') === 'random' ? 'random' : 'seq';
+      saveState();
+      renderStudy();
+      return;
+    }
     const bookBtn = e.target.closest('[data-book]');
     if (bookBtn) { state.study.book = bookBtn.getAttribute('data-book'); saveState(); renderStudy(); return; }
     const goalBtn = e.target.closest('[data-goal]');
@@ -2813,7 +3713,7 @@ function bindEvents() {
     }
     if (e.target.closest('#studyAddBtn')) {
       const w = ui.study && ui.study.queue[ui.study.i];
-      if (w) addWordToBook(w);
+      if (w) { addWordToBook(w); renderStudy(); }
       return;
     }
     const grade = e.target.closest('[data-grade]');
@@ -2927,6 +3827,12 @@ function bindEvents() {
       speak(q.en, youdaoAudio(q.en, 2));
       return;
     }
+    if (e.target.closest('#quoteNext')) {
+      ui.quoteOffset += 1;
+      renderHub();
+      renderSideQuote();
+      return;
+    }
     if (e.target.closest('#quoteSave')) {
       const q = QUOTES[(todayIndex() + ui.quoteOffset) % QUOTES.length];
       if (findEntryByText(q.en)) { toast('这句已经在生词本里了'); return; }
@@ -2953,6 +3859,56 @@ function bindEvents() {
       return;
     }
 
+    const sampleBtn = e.target.closest('[data-sample-passage]');
+    if (sampleBtn) {
+      const idx = Number(sampleBtn.getAttribute('data-sample-passage'));
+      const p = SAMPLE_PASSAGES[idx];
+      if (p) {
+        state.reader = p.text;
+        ui.readerHighlight = idx === 2 ? 'cet6' : 'kaoyan';
+        saveState();
+        renderHub();
+      }
+      return;
+    }
+    const rhlBtn = e.target.closest('[data-rhl]');
+    if (rhlBtn) {
+      ui.readerHighlight = rhlBtn.getAttribute('data-rhl') || 'kaoyan';
+      renderReaderText();
+      return;
+    }
+    if (e.target.closest('#readerToCustomBook')) {
+      const mode = ui.readerHighlight === 'cet6' ? 'cet6' : 'kaoyan';
+      const words = extractReaderWords(mode);
+      if (!words.length) { toast('文章里暂未匹配到可提取的词'); return; }
+      openImportBookModal(`精读提取词库 ${shortDate(Date.now())}`, words.join('\n'));
+      return;
+    }
+    if (e.target.closest('#readerBatchSave')) {
+      const mode = ui.readerHighlight === 'cet6' ? 'cet6' : 'kaoyan';
+      const words = extractReaderWords(mode).filter((w) => !findEntryByText(w));
+      if (!words.length) { toast('文中高频词已全部在生词本里了'); return; }
+      let n = 0;
+      for (const w of words) {
+        const info = getWordInfo(w);
+        if (!info.senses.length) continue;
+        const senses = info.senses.slice(0, 3).map((x) => ({ pos: x.pos || '', m: x.m || '' }));
+        state.entries.unshift({
+          id: uid(), type: 'word', text: w, zh: sensesToZh(senses), senses,
+          phonetic: info.phonetic || '', exams: info.tags || [], exam: (info.tags && info.tags[0]) || '',
+          forms: info.forms || [], defs: [], examples: [], audio: '',
+          note: info.polysemy ? `考研常考义：${info.polysemy}` : '',
+          tags: [mode === 'cet6' ? '六级阅读' : '考研阅读'],
+          starred: false, status: 'new', stage: 0, reviews: 0,
+          nextReview: Date.now(), createdAt: Date.now(), lastReview: 0,
+        });
+        n++;
+      }
+      saveState();
+      renderReaderText();
+      toast(`已批量收录 ${n} 个高频生词到生词本`);
+      return;
+    }
     if (e.target.closest('#readerStartBtn')) {
       const ta = $('#readerInput');
       const text = ta ? ta.value.trim() : '';
@@ -2966,21 +3922,160 @@ function bindEvents() {
     const rw = e.target.closest('[data-rword]');
     if (rw) { showReaderPop(rw.getAttribute('data-rword')); return; }
     if (e.target.closest('#readerPopClose')) { const p = $('#readerPop'); if (p) p.innerHTML = ''; return; }
-    if (e.target.closest('#readerPopSpeak')) {
-      const w = document.querySelector('#readerPop .rp-head b');
-      if (w) speak(w.textContent, youdaoAudio(w.textContent, 2));
+    const rpSpeak = e.target.closest('#readerPopSpeak');
+    if (rpSpeak) {
+      const w = rpSpeak.getAttribute('data-rpword') || (document.querySelector('#readerPop .rp-head b')?.textContent);
+      if (w) speak(w, youdaoAudio(w, 2));
       return;
     }
-    if (e.target.closest('#readerPopSave')) {
-      const w = document.querySelector('#readerPop .rp-head b');
-      if (w) addWordToBook(w.textContent);
+    const rpSave = e.target.closest('#readerPopSave');
+    if (rpSave) {
+      const w = rpSave.getAttribute('data-rpword') || (document.querySelector('#readerPop .rp-head b')?.textContent);
+      if (w && addWordToBook(w, ['阅读'])) showReaderPop(w);
       return;
     }
   });
 
+  // 自定义词库导入弹窗事件
+  const cbModal = $('#importBookModal');
+  if (cbModal) {
+    $('#cbClose')?.addEventListener('click', closeImportBookModal);
+    $('#cbCancel')?.addEventListener('click', closeImportBookModal);
+    cbModal.addEventListener('click', (e) => { if (e.target === cbModal) closeImportBookModal(); });
+    $('#cbText')?.addEventListener('input', debounce(updateImportBookPreview, 120));
+    $('#cbFileBtn')?.addEventListener('click', () => $('#cbFileInput')?.click());
+    $('#cbFileInput')?.addEventListener('change', (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const ta = $('#cbText');
+        const ni = $('#cbName');
+        if (ta) {
+          ta.value = String(reader.result || '').replace(/^\ufeff/, '');
+          ta.dataset.filename = f.name;
+        }
+        if (ni && !ni.value.trim()) {
+          ni.value = f.name.replace(/\.[^.]+$/, '').slice(0, 24);
+        }
+        updateImportBookPreview();
+      };
+      reader.readAsText(f);
+      e.target.value = '';
+    });
+    $('#cbTemplateBtn')?.addEventListener('click', () => {
+      const txt = '# 拾词自定义词库模板（每行一个词，支持纯英文或英文+中文，# 开头为注释）\nskeptical\nmitigate 缓解，减轻\nresilient, 有韧性的，能迅速恢复的\narbitrary\t武断的，任意的\n';
+      download('拾词-自定义词库模板.txt', txt, 'text/plain;charset=utf-8');
+      toast('模板已下载');
+    });
+    $('#cbSubmit')?.addEventListener('click', createCustomWordbook);
+  }
+
+  // 词书词表浏览弹窗事件
+  const wbModal = $('#wordbookViewerModal');
+  if (wbModal) {
+    $('#wbViewerClose')?.addEventListener('click', closeWordbookViewer);
+    wbModal.addEventListener('click', (e) => { if (e.target === wbModal) closeWordbookViewer(); });
+    $('#wbViewerSearch')?.addEventListener('input', debounce((e) => {
+      ui.wbViewer.q = e.target.value;
+      ui.wbViewer.page = 0;
+      renderWordbookViewer();
+    }, 140));
+    wbModal.addEventListener('click', (e) => {
+      if (e.target.closest('#wbPrev')) { ui.wbViewer.page -= 1; renderWordbookViewer(); return; }
+      if (e.target.closest('#wbNext')) { ui.wbViewer.page += 1; renderWordbookViewer(); return; }
+      const sp = e.target.closest('[data-wb-speak]');
+      if (sp) { const w = sp.getAttribute('data-wb-speak'); speak(w, youdaoAudio(w, 2)); return; }
+      const sv = e.target.closest('[data-wb-save]');
+      if (sv) {
+        const w = sv.getAttribute('data-wb-save');
+        if (addWordToBook(w)) renderWordbookViewer();
+        return;
+      }
+      const lk = e.target.closest('[data-wb-lookup]');
+      if (lk) {
+        const w = lk.getAttribute('data-wb-lookup');
+        closeWordbookViewer();
+        doLookup(w);
+        return;
+      }
+    });
+  }
+
   $('#themeBtn').addEventListener('click', cycleTheme);
   $('#shareBtnTop').addEventListener('click', copyShareLink);
   $('#shareBtnFoot').addEventListener('click', copyShareLink);
+  $('#syncBtnTop')?.addEventListener('click', () => openSyncModal('send'));
+  $('#syncBtnFoot')?.addEventListener('click', () => openSyncModal('send'));
+
+  // 跨设备扫码同步弹窗事件
+  const syncModal = $('#syncModal');
+  if (syncModal) {
+    $('#syncClose')?.addEventListener('click', closeSyncModal);
+    syncModal.addEventListener('click', (e) => {
+      if (e.target === syncModal) { closeSyncModal(); return; }
+      const tabBtn = e.target.closest('[data-sync-tab]');
+      if (tabBtn) { setSyncTab(tabBtn.getAttribute('data-sync-tab')); return; }
+      if (e.target.closest('#syncConfirmMergeBtn')) { applyIncomingMerge(); return; }
+      if (e.target.closest('#syncCancelMergeBtn')) {
+        ui.sync.incoming = null;
+        const box = $('#syncInPreview');
+        if (box) { box.hidden = true; box.innerHTML = ''; }
+        return;
+      }
+    });
+    ['#syncOptEntries', '#syncOptStudy', '#syncOptCustom', '#syncOptRecent'].forEach((sel) => {
+      $(sel)?.addEventListener('change', refreshSyncQR);
+    });
+    $('#syncCopyLinkBtn')?.addEventListener('click', () => {
+      if (!ui.sync.url) { toast('请先确认有可同步的数据'); return; }
+      copyTextSafe(ui.sync.url, '同步链接已复制，发到手机打开即可合并');
+    });
+    $('#syncCopyCodeBtn')?.addEventListener('click', () => {
+      if (!ui.sync.token) { toast('请先确认有可同步的数据'); return; }
+      copyTextSafe('SHICI-SYNC:' + ui.sync.token, '同步口令已复制');
+    });
+    $('#syncSaveQrBtn')?.addEventListener('click', () => {
+      const c = $('#syncQrCanvas');
+      if (!c || !ui.sync.qrOk) { toast('当前数据无法生成二维码'); return; }
+      const a = document.createElement('a');
+      a.download = `拾词-同步二维码-${todayKey()}.png`;
+      a.href = c.toDataURL('image/png');
+      a.click();
+      toast('同步二维码已保存，可存进相册或微信收藏备用');
+    });
+    $('#syncPasteBtn')?.addEventListener('click', async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        const ta = $('#syncInText');
+        if (ta && text) { ta.value = text; parseIncomingSyncInput(text); }
+        else toast('剪贴板是空的');
+      } catch (e) {
+        toast('浏览器未授权读取剪贴板，请直接长按/⌘V 粘贴到输入框');
+      }
+    });
+    $('#syncParseBtn')?.addEventListener('click', () => {
+      const ta = $('#syncInText');
+      parseIncomingSyncInput(ta ? ta.value : '');
+    });
+  }
+
+  // PWA 安装提示捕获
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    ui.pwaPrompt = e;
+    const btn = $('#pwaInstallBtn');
+    if (btn) btn.hidden = false;
+  });
+  $('#pwaInstallBtn')?.addEventListener('click', async () => {
+    if (!ui.pwaPrompt) return;
+    ui.pwaPrompt.prompt();
+    try { await ui.pwaPrompt.userChoice; } catch (e) { /* ignore */ }
+    ui.pwaPrompt = null;
+    const btn = $('#pwaInstallBtn');
+    if (btn) btn.hidden = true;
+  });
+  window.addEventListener('hashchange', () => { checkHashSync(); });
 
   // 我的档案 / 首次引导
   const profileBtn = $('#profileBtn');
@@ -3019,10 +4114,11 @@ function bindEvents() {
   const profileImport = $('#profileImport');
   if (profileImport) profileImport.addEventListener('click', () => $('#importFile').click());
   updateBrandName();
-  if (!state.profile.onboarded) setTimeout(() => openProfile(true), 400);
+  // 不在首屏自动弹出档案弹窗，保持免登录、打开即查的零打扰体验
 
   $('#bookSearch').addEventListener('input', debounce(renderBook, 160));
   $('#bookFilter').addEventListener('change', renderBook);
+  $('#bookTagFilter')?.addEventListener('change', renderBook);
   $('#bookSort').addEventListener('change', renderBook);
 
   $('#exportCsvBtn').addEventListener('click', exportCSV);
@@ -3040,8 +4136,8 @@ function bindEvents() {
     e.target.value = '';
   });
 
-  // 生词本直接刷词
-  const bookQuizPool = () => state.entries.filter((e) => e.type !== 'sentence' && getLocal(e.text)).map((e) => e.text);
+  // 生词本直接刷词（支持含自定义释义的单词）
+  const bookQuizPool = () => state.entries.filter((e) => e.type !== 'sentence' && senseOfWord(e.text)).map((e) => e.text);
   const startBookQuiz = (mode) => {
     const pool = bookQuizPool();
     if (pool.length < 4) { toast('生词本里至少要有 4 个单词才能刷'); return; }
@@ -3124,10 +4220,49 @@ function bindEvents() {
       }
     }
 
+    if (e.key === 'Escape') {
+      if ($('#syncModal') && !$('#syncModal').hidden) { closeSyncModal(); return; }
+      if ($('#importBookModal') && !$('#importBookModal').hidden) { closeImportBookModal(); return; }
+      if ($('#wordbookViewerModal') && !$('#wordbookViewerModal').hidden) { closeWordbookViewer(); return; }
+      if ($('#profileModal') && !$('#profileModal').hidden) { closeProfile(); return; }
+    }
+
     if (e.key === '/' && !typing) {
       e.preventDefault();
+      switchTab('lookup');
       $('#q').focus();
       return;
+    }
+    if (ui.tab === 'study' && ui.study && !typing) {
+      if (e.key === ' ') {
+        e.preventDefault();
+        ui.study.flipped = !ui.study.flipped;
+        renderStudy();
+        return;
+      }
+      if (e.key === 'r' || e.key === 'R') {
+        const w = ui.study.queue[ui.study.i];
+        if (w) speak(w, youdaoAudio(w, 2));
+        return;
+      }
+      if (e.key === 's' || e.key === 'S') {
+        const w = ui.study.queue[ui.study.i];
+        if (w) { addWordToBook(w); renderStudy(); }
+        return;
+      }
+      if ((e.key === '1' || e.key === '2' || e.key === '3') && ui.study.flipped) {
+        const map = { '1': 'bad', '2': 'fuzzy', '3': 'good' };
+        const btn = document.querySelector(`#studyRoot [data-grade="${map[e.key]}"]`);
+        if (btn) btn.click();
+        return;
+      }
+    }
+    if (ui.tab === 'study' && ui.quiz && (ui.quiz.mode === 'choice' || ui.quiz.mode === 'zh2en') && !typing) {
+      if (['1', '2', '3', '4'].includes(e.key)) {
+        const opt = document.querySelector(`#studyRoot [data-quiz-opt="${Number(e.key) - 1}"]`);
+        if (opt) opt.click();
+        return;
+      }
     }
     if (ui.tab === 'review' && ui.session) {
       if (e.key === ' ' && !typing) {
@@ -3153,7 +4288,14 @@ function init() {
   applyTheme();
   bindEvents();
   const qi = $('#q');
-  if (qi) qi.placeholder = '输入单词或句子，回车查询；' + KBD_SAVE + ' 直接收藏';
+  const setPlaceholder = () => {
+    if (!qi) return;
+    qi.placeholder = window.innerWidth <= 560
+      ? '输入英文或中文查词…'
+      : '输入英文或中文，回车查询；' + KBD_SAVE + ' 直接收藏';
+  };
+  setPlaceholder();
+  window.addEventListener('resize', debounce(setPlaceholder, 150));
   renderRecent();
   renderHotWords();
   checkAchievements(true);
@@ -3162,7 +4304,11 @@ function init() {
   if (!ui.result) renderWelcome();
 
   const hash = (location.hash || '').replace('#', '');
-  if (['lookup', 'book', 'study', 'hub', 'review', 'stats'].includes(hash)) switchTab(hash);
+  if (hash.startsWith('sync=')) {
+    checkHashSync();
+  } else if (['lookup', 'book', 'study', 'hub', 'review', 'stats'].includes(hash)) {
+    switchTab(hash);
+  }
 
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
 
