@@ -1987,3 +1987,198 @@ input[type="text"], input[type="search"], select, textarea { border-radius: 5px;
   color: var(--ink-2);
   line-height: 1.6;
 }
+
+/* ---------- 交互式纸面直接点词 / 拖框选词 ---------- */
+.ocr-paper-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ocr-pt-left,
+.ocr-pt-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ocr-box-filters {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--surface-2);
+  padding: 3px;
+  border-radius: 7px;
+}
+.ocr-bf-btn {
+  border: 0;
+  background: transparent;
+  padding: 4px 10px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.ocr-bf-btn.on {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.ocr-paper-tip {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  margin-bottom: 10px;
+}
+.ocr-paper-wrap {
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  justify-content: center;
+  overflow: auto;
+}
+.ocr-paper-canvas {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
+}
+.ocr-paper-canvas img {
+  display: block;
+  max-width: 100%;
+  max-height: 540px;
+  width: auto;
+  height: auto;
+  border-radius: 4px;
+  pointer-events: none;
+}
+.ocr-box-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+.ocr-bbox {
+  position: absolute;
+  padding: 0;
+  margin: 0;
+  border: 1.5px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+  transition: background .12s ease, border-color .12s ease, box-shadow .12s ease;
+}
+.ocr-bbox.marked.tier-easy {
+  border-bottom: 1.5px solid rgba(76, 122, 61, .38);
+}
+.ocr-bbox.marked.tier-mid {
+  background: rgba(176, 122, 31, .11);
+  border-bottom: 2px solid rgba(176, 122, 31, .68);
+}
+.ocr-bbox.marked.tier-hard {
+  background: rgba(163, 59, 43, .14);
+  border-bottom: 2px solid rgba(163, 59, 43, .82);
+}
+.ocr-bbox:hover {
+  background: rgba(163, 59, 43, .22) !important;
+  border-color: var(--accent) !important;
+  z-index: 4;
+}
+.ocr-bbox.selected {
+  background: rgba(163, 59, 43, .26) !important;
+  border: 1.5px solid var(--accent) !important;
+  box-shadow: 0 0 0 1px rgba(163, 59, 43, .35);
+  z-index: 3;
+}
+.ocr-bbox.active {
+  background: rgba(163, 59, 43, .30) !important;
+  border: 2px solid var(--accent) !important;
+  box-shadow: 0 0 0 3px rgba(163, 59, 43, .18);
+  z-index: 5;
+}
+.ocr-bbox.saved::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--good);
+}
+.ocr-marquee {
+  position: absolute;
+  z-index: 10;
+  border: 1.5px dashed var(--accent);
+  background: rgba(163, 59, 43, .14);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.ocr-paper-pop {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 8px;
+  border: 1px solid rgba(163, 59, 43, .32);
+  background: var(--page);
+}
+.ocr-paper-selbar {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.ocr-ps-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  color: var(--ink);
+  margin-bottom: 10px;
+}
+.ocr-ps-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ocr-ps-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ocr-sel-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12.5px;
+  overflow: hidden;
+}
+.ocr-sel-chip.tier-hard { border-color: rgba(163, 59, 43, .45); }
+.ocr-sel-chip.tier-mid { border-color: rgba(176, 122, 31, .45); }
+.ocr-sel-chip.tier-easy { border-color: rgba(76, 122, 61, .4); }
+.ocr-sc-word {
+  border: 0;
+  background: transparent;
+  padding: 4px 8px 4px 10px;
+  color: var(--ink);
+}
+.ocr-sc-word:hover { color: var(--accent); }
+.ocr-sc-rm {
+  border: 0;
+  background: transparent;
+  padding: 4px 8px 4px 4px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+}
+.ocr-sc-rm:hover { color: var(--accent); }

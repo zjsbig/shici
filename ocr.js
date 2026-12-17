@@ -69,10 +69,20 @@
     inited: false,
     inputMode: 'image',      // 'image' | 'file' | 'text'
     imageUrl: '',
+    displayUrl: '',
+    imgW: 0,
+    imgH: 0,
     imageFile: null,
     imageName: '',
     rotation: 0,
     enhance: true,
+    // 纸面直接点词 / 拖框选词状态
+    boxes: [],
+    boxFilter: 'nonstop',    // 'nonstop' | 'midhard' | 'hard' | 'quiet'
+    multiSelectMode: false,
+    selectedBases: new Set(),
+    activeBoxId: null,
+    showRawEditor: false,
     // 文件识别状态
     docName: '',
     docExt: '',
@@ -243,6 +253,8 @@
         ctx.drawImage(img, (-srcW * scale) / 2, (-srcH * scale) / 2, srcW * scale, srcH * scale);
         ctx.restore();
 
+        const displayUrl = c.toDataURL('image/png');
+
         if (enhance) {
           try {
             const imgData = ctx.getImageData(0, 0, cw, ch);
@@ -261,7 +273,7 @@
             // ignore tainted canvas
           }
         }
-        resolve(c.toDataURL('image/png'));
+        resolve({ displayUrl, ocrUrl: c.toDataURL('image/png'), width: cw, height: ch });
       };
       img.onerror = () => reject(new Error('图片读取失败，请换一张清晰的图片'));
       img.src = imgUrl;
@@ -607,6 +619,47 @@
     }
   }
 
+  function extractWordBoxes(data, imgW, imgH) {
+    if (!data || !imgW || !imgH) return [];
+    const rawWords = [];
+    if (Array.isArray(data.words) && data.words.length) {
+      rawWords.push(...data.words);
+    } else if (Array.isArray(data.blocks)) {
+      for (const b of data.blocks) {
+        for (const p of (b.paragraphs || [])) {
+          for (const l of (p.lines || [])) {
+            for (const w of (l.words || [])) rawWords.push(w);
+          }
+        }
+      }
+    }
+    const out = [];
+    let id = 1;
+    for (const w of rawWords) {
+      if (!w || !w.bbox || !w.text) continue;
+      const { x0, y0, x1, y1 } = w.bbox;
+      if (x1 <= x0 || y1 <= y0) continue;
+      const info = resolveWord(w.text);
+      if (!info) continue;
+      out.push({
+        id: id++,
+        raw: info.raw,
+        base: info.base,
+        displayBase: info.displayBase,
+        tier: info.tier,
+        exam: info.exam,
+        shortGloss: info.shortGloss,
+        isStop: info.isStop,
+        inDict: info.inDict,
+        x: Math.max(0, (x0 / imgW) * 100),
+        y: Math.max(0, (y0 / imgH) * 100),
+        w: Math.min(100, ((x1 - x0) / imgW) * 100),
+        h: Math.min(100, ((y1 - y0) / imgH) * 100),
+      });
+    }
+    return out;
+  }
+
   /* ---------------- 执行图片 OCR ---------------- */
   async function runOcrOnCurrentImage() {
     if (!ocrState.imageUrl || ocrState.recognizing) return;
@@ -614,13 +667,19 @@
     ocrState.progress = 5;
     ocrState.progressText = '正在预处理图片…';
     ocrState.error = '';
+    ocrState.boxes = [];
+    ocrState.activeBoxId = null;
+    ocrState.selectedBases = new Set();
     renderOcrPanel();
 
     try {
-      const processedUrl = await preprocessImage(ocrState.imageUrl, {
+      const prep = await preprocessImage(ocrState.imageUrl, {
         rotation: ocrState.rotation,
         enhance: ocrState.enhance,
       });
+      ocrState.displayUrl = prep.displayUrl;
+      ocrState.imgW = prep.width;
+      ocrState.imgH = prep.height;
 
       const updateProg = (text, pct) => {
         ocrState.progressText = text;
@@ -633,8 +692,9 @@
 
       updateProg('正在加载文字识别引擎…', 12);
       const worker = await getOcrWorker(updateProg);
-      const { data } = await worker.recognize(processedUrl);
+      const { data } = await worker.recognize(prep.ocrUrl, {}, { blocks: true, text: true });
       const text = cleanOcrText((data && data.text) || '');
+      ocrState.boxes = extractWordBoxes(data, prep.width, prep.height);
 
       ocrState.recognizing = false;
       ocrState.progress = 100;
@@ -643,7 +703,7 @@
         renderOcrPanel();
         return;
       }
-      toast('图片文字识别完成，正在分档并逐句翻译');
+      toast(`识别完成，可在纸面上直接点词或拖框选词（共定位 ${ocrState.boxes.length} 处）`);
       analyzeText(text, { autoTranslate: true });
     } catch (e) {
       ocrState.recognizing = false;
@@ -1257,6 +1317,147 @@
     </div>` : `<div class="card ocr-empty">当前档位没有匹配的单词，试着切换其他档位或取消勾选「隐藏极简虚词」。</div>`}`;
   }
 
+  function renderPaperStageHtml() {
+    const imgSrc = ocrState.displayUrl || ocrState.imageUrl;
+    const hasBoxes = ocrState.boxes.length > 0 && !!ocrState.displayUrl;
+    const selectedArr = Array.from(ocrState.selectedBases);
+    const activeBox = ocrState.activeBoxId ? ocrState.boxes.find((b) => b.id === ocrState.activeBoxId) : null;
+    const activeWordInfo = activeBox
+      ? (ocrState.words.find((w) => w.base === activeBox.base) || resolveWord(activeBox.raw))
+      : null;
+
+    const boxesHtml = hasBoxes ? ocrState.boxes.map((b) => {
+      const isSelected = ocrState.selectedBases.has(b.base);
+      const isActive = ocrState.activeBoxId === b.id;
+      const isSaved = !!findEntryByText(b.base);
+      let visibleMark = false;
+      if (ocrState.boxFilter === 'nonstop') visibleMark = !b.isStop;
+      else if (ocrState.boxFilter === 'midhard') visibleMark = !b.isStop && (b.tier === 'mid' || b.tier === 'hard');
+      else if (ocrState.boxFilter === 'hard') visibleMark = !b.isStop && b.tier === 'hard';
+      const cls = [
+        'ocr-bbox',
+        `tier-${b.tier}`,
+        visibleMark ? 'marked' : 'quiet',
+        isSelected ? 'selected' : '',
+        isActive ? 'active' : '',
+        isSaved ? 'saved' : '',
+      ].filter(Boolean).join(' ');
+      const tip = `${b.displayBase || b.raw}${b.shortGloss ? ' · ' + b.shortGloss : ''} (${TIER_META[b.tier].label})`;
+      return `<button type="button" class="${cls}" data-box-id="${b.id}" data-box-base="${esc(b.base)}" title="${esc(tip)}" style="left:${b.x.toFixed(3)}%;top:${b.y.toFixed(3)}%;width:${b.w.toFixed(3)}%;height:${b.h.toFixed(3)}%"></button>`;
+    }).join('') : '';
+
+    let activePopHtml = '';
+    if (activeWordInfo && activeBox) {
+      const saved = findEntryByText(activeWordInfo.base);
+      const isSel = ocrState.selectedBases.has(activeWordInfo.base);
+      const tierInfo = TIER_META[activeWordInfo.tier];
+      const zhText = activeWordInfo.senses.length
+        ? activeWordInfo.senses.map((s) => `${posLabel(s.pos)} ${s.m}`).join('；')
+        : (activeWordInfo.onlineZh || '本地词库未收录，可点击「去查词页」在线查询');
+      activePopHtml = `<div class="ocr-paper-pop">
+        <div class="ocr-wp-head">
+          <div class="ocr-wp-title">
+            <b>${esc(activeWordInfo.displayBase || activeWordInfo.base)}</b>
+            ${activeWordInfo.base !== activeBox.raw.toLowerCase() ? `<span class="chip">纸面原文 ${esc(activeBox.raw)}</span>` : ''}
+            ${activeWordInfo.phonetic ? `<span class="phonetic">/${esc(activeWordInfo.phonetic)}/</span>` : ''}
+            <span class="ocr-tier-badge tier-${activeWordInfo.tier}">${tierInfo.label} · ${esc(activeWordInfo.exam)}</span>
+          </div>
+          <button class="icon-btn sm" type="button" id="ocrPaperPopClose" aria-label="关闭">✕</button>
+        </div>
+        <div class="ocr-wp-zh">${esc(zhText)}</div>
+        ${activeWordInfo.polysemy ? `<div class="poly-box compact" style="margin:6px 0 10px"><span class="poly-badge">考研常考义</span><span class="poly-text">${esc(activeWordInfo.polysemy)}</span></div>` : ''}
+        <div class="ocr-wp-actions">
+          <button class="btn ghost sm" type="button" data-ocr-speak="${esc(activeWordInfo.base)}">🔊 朗读</button>
+          ${saved
+            ? '<span class="saved-note">已在生词本</span>'
+            : `<button class="btn primary sm" type="button" data-ocr-save="${esc(activeWordInfo.base)}" data-ocr-tier="${activeWordInfo.tier}" ${activeWordInfo.inDict ? '' : 'disabled'}>＋ 收进生词本</button>`}
+          <button class="btn ghost sm" type="button" id="ocrToggleSelectActive" data-base="${esc(activeWordInfo.base)}">${isSel ? '✓ 已在纸面选中' : '＋ 加入纸面已选'}</button>
+          <button class="btn ghost sm" type="button" data-ocr-lookup="${esc(activeWordInfo.base)}">去查词页</button>
+        </div>
+      </div>`;
+    }
+
+    let selectedBarHtml = '';
+    if (selectedArr.length) {
+      const unsavedSel = selectedArr.filter((base) => {
+        const w = ocrState.words.find((x) => x.base === base) || resolveWord(base);
+        return w && w.inDict && !findEntryByText(base);
+      });
+      selectedBarHtml = `<div class="ocr-paper-selbar">
+        <div class="ocr-ps-head">
+          <span>已在纸面选中 <b>${selectedArr.length}</b> 个单词</span>
+          <div class="ocr-ps-acts">
+            <button class="btn ghost sm" type="button" id="ocrPaperSelToBook">存为自定义词库</button>
+            <button class="btn primary sm" type="button" id="ocrPaperSelSave" ${unsavedSel.length ? '' : 'disabled'}>一键收进生词本 (${unsavedSel.length})</button>
+            <button class="link" type="button" id="ocrPaperSelClear">清空已选</button>
+          </div>
+        </div>
+        <div class="ocr-ps-chips">
+          ${selectedArr.map((base) => {
+            const w = ocrState.words.find((x) => x.base === base) || resolveWord(base);
+            const gloss = w && w.shortGloss ? ` · ${w.shortGloss}` : '';
+            const tier = w ? w.tier : 'easy';
+            return `<span class="ocr-sel-chip tier-${tier}">
+              <button type="button" class="ocr-sc-word" data-sel-inspect="${esc(base)}">${esc(base)}${esc(gloss)}</button>
+              <button type="button" class="ocr-sc-rm" data-sel-rm="${esc(base)}" aria-label="移除">×</button>
+            </span>`;
+          }).join('')}
+        </div>
+      </div>`;
+    }
+
+    return `<div class="ocr-paper-toolbar">
+      <div class="ocr-pt-left">
+        ${hasBoxes ? `
+          <div class="ocr-box-filters" role="group" aria-label="纸面标亮档位">
+            <button class="ocr-bf-btn${ocrState.boxFilter === 'nonstop' ? ' on' : ''}" type="button" data-bf="nonstop">标全部词</button>
+            <button class="ocr-bf-btn${ocrState.boxFilter === 'midhard' ? ' on' : ''}" type="button" data-bf="midhard">进阶+难词</button>
+            <button class="ocr-bf-btn${ocrState.boxFilter === 'hard' ? ' on' : ''}" type="button" data-bf="hard">只标难词</button>
+            <button class="ocr-bf-btn${ocrState.boxFilter === 'quiet' ? ' on' : ''}" type="button" data-bf="quiet">静默</button>
+          </div>
+          <label class="ocr-toggle sm" title="开启后点击纸上的词直接多选，不弹窗打断">
+            <input type="checkbox" id="ocrMultiSelChk" ${ocrState.multiSelectMode ? 'checked' : ''}>
+            <span>连续点选模式</span>
+          </label>
+        ` : ''}
+      </div>
+      <div class="ocr-pt-right">
+        <button class="btn ghost sm" type="button" id="ocrToggleRawBtn">${ocrState.showRawEditor ? '收起原文' : '编辑原文'}</button>
+        <button class="btn ghost sm" type="button" id="ocrPickBtn">换一张图</button>
+        <button class="btn ghost sm" type="button" id="ocrPasteClipBtn">粘贴新图</button>
+        <button class="btn ghost sm" type="button" id="ocrRotateBtn">旋转 90°</button>
+        <label class="ocr-toggle sm">
+          <input type="checkbox" id="ocrEnhanceChk" ${ocrState.enhance ? 'checked' : ''}>
+          <span>增强</span>
+        </label>
+        <button class="btn primary sm" type="button" id="ocrRerunBtn" ${ocrState.recognizing ? 'disabled' : ''}>重新识别</button>
+      </div>
+    </div>
+
+    ${hasBoxes ? `<div class="ocr-paper-tip">直接在下方纸面上 <b>单击任意单词</b> 立即查译与收藏，或 <b>按住鼠标拖框</b> 一次选中多个词；下方依然保留完整逐字逐句翻译与难度词表。</div>` : ''}
+
+    <div class="ocr-paper-wrap">
+      <div class="ocr-paper-canvas" id="ocrPaperCanvas">
+        <img src="${imgSrc}" alt="已识别图片（可直接点词或拖框选词）" draggable="false" style="${!ocrState.displayUrl && ocrState.rotation ? `transform:rotate(${ocrState.rotation}deg)` : ''}">
+        ${hasBoxes ? `<div class="ocr-box-layer" id="ocrBoxLayer">${boxesHtml}</div><div class="ocr-marquee" id="ocrMarquee" hidden></div>` : ''}
+      </div>
+    </div>
+
+    ${activePopHtml}
+    ${selectedBarHtml}
+
+    ${ocrState.showRawEditor ? `
+      <div class="ocr-text-col" style="margin-top:12px">
+        <div class="ocr-col-head">
+          <span>识别到的英文原文（可直接修正错字）</span>
+          <button class="btn ghost sm" type="button" id="ocrReanalyzeBtn" ${ocrState.recognizing ? 'disabled' : ''}>更新分级与翻译</button>
+        </div>
+        <textarea id="ocrRawTextarea" rows="5" placeholder="识别完成后将在这里显示英文原文，你也可以手动微调…">${esc(ocrState.rawText)}</textarea>
+      </div>
+    ` : ''}
+    <div class="ocr-drop-hint">随时可拖拽新图片/文件到页面任意位置，或按 ${IS_MAC ? '⌘V' : 'Ctrl+V'} 粘贴替换</div>`;
+  }
+
   function renderOcrPanel() {
     const root = $('#ocrRoot');
     if (!root) return;
@@ -1293,33 +1494,7 @@
                 <button class="btn ghost" type="button" id="ocrDemoBtn2">用示例图测试</button>
               </div>
             </div>
-          ` : `
-            <div class="ocr-workspace">
-              <div class="ocr-preview-col">
-                <div class="ocr-img-frame">
-                  <img src="${ocrState.imageUrl}" alt="待识别图片预览" style="transform:rotate(${ocrState.rotation}deg)">
-                </div>
-                <div class="ocr-img-tools">
-                  <button class="btn ghost sm" type="button" id="ocrPickBtn">换一张图</button>
-                  <button class="btn ghost sm" type="button" id="ocrPasteClipBtn">粘贴新图</button>
-                  <button class="btn ghost sm" type="button" id="ocrRotateBtn">旋转 90°</button>
-                  <label class="ocr-toggle sm">
-                    <input type="checkbox" id="ocrEnhanceChk" ${ocrState.enhance ? 'checked' : ''}>
-                    <span>图像增强</span>
-                  </label>
-                  <button class="btn primary sm" type="button" id="ocrRerunBtn" ${ocrState.recognizing ? 'disabled' : ''}>重新识别</button>
-                </div>
-                <div class="ocr-drop-hint">随时可拖拽新图片/文件到页面任意位置，或按 ${IS_MAC ? '⌘V' : 'Ctrl+V'} 粘贴替换</div>
-              </div>
-              <div class="ocr-text-col">
-                <div class="ocr-col-head">
-                  <span>识别到的英文原文（可直接修正错字）</span>
-                  <button class="btn ghost sm" type="button" id="ocrReanalyzeBtn" ${ocrState.recognizing ? 'disabled' : ''}>更新分级与翻译</button>
-                </div>
-                <textarea id="ocrRawTextarea" rows="7" placeholder="识别完成后将在这里显示英文原文，你也可以手动微调…">${esc(ocrState.rawText)}</textarea>
-              </div>
-            </div>
-          `}
+          ` : renderPaperStageHtml()}
         ` : ocrState.inputMode === 'file' ? `
           <input type="file" id="ocrDocInput" accept=".pdf,.docx,.txt,.md,.markdown,.srt,.vtt,.html,.htm,.csv,.tsv,.json" hidden>
           ${!ocrState.docName ? `
@@ -1577,6 +1752,13 @@
     $('#ocrResetBtn')?.addEventListener('click', () => {
       if (ocrState.imageUrl && ocrState.imageUrl.startsWith('blob:')) URL.revokeObjectURL(ocrState.imageUrl);
       ocrState.imageUrl = '';
+      ocrState.displayUrl = '';
+      ocrState.imgW = 0;
+      ocrState.imgH = 0;
+      ocrState.boxes = [];
+      ocrState.selectedBases = new Set();
+      ocrState.activeBoxId = null;
+      ocrState.showRawEditor = false;
       ocrState.imageFile = null;
       ocrState.docName = '';
       ocrState.docExt = '';
@@ -1592,6 +1774,167 @@
       ocrState.runId += 1;
       renderOcrPanel();
     });
+
+    // 纸面直接点词 / 标亮筛选 / 连续点选 / 拖框批量选词
+    $$('[data-bf]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ocrState.boxFilter = btn.dataset.bf;
+        renderOcrPanel();
+      });
+    });
+    $('#ocrMultiSelChk')?.addEventListener('change', (e) => {
+      ocrState.multiSelectMode = !!e.target.checked;
+      toast(ocrState.multiSelectMode ? '已开启连续点选：直接点纸上的词即可多选' : '已切回单击查译模式（按住拖框仍可多选）');
+    });
+    $('#ocrToggleRawBtn')?.addEventListener('click', () => {
+      ocrState.showRawEditor = !ocrState.showRawEditor;
+      renderOcrPanel();
+    });
+    $('#ocrPaperPopClose')?.addEventListener('click', () => {
+      ocrState.activeBoxId = null;
+      renderOcrPanel();
+    });
+    $('#ocrToggleSelectActive')?.addEventListener('click', (e) => {
+      const base = e.currentTarget.dataset.base;
+      if (!base) return;
+      if (ocrState.selectedBases.has(base)) ocrState.selectedBases.delete(base);
+      else ocrState.selectedBases.add(base);
+      renderOcrPanel();
+    });
+    $$('[data-sel-inspect]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const base = btn.dataset.selInspect;
+        const hit = ocrState.boxes.find((b) => b.base === base);
+        if (hit) {
+          ocrState.activeBoxId = hit.id;
+          renderOcrPanel();
+        }
+      });
+    });
+    $$('[data-sel-rm]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ocrState.selectedBases.delete(btn.dataset.selRm);
+        renderOcrPanel();
+      });
+    });
+    $('#ocrPaperSelClear')?.addEventListener('click', () => {
+      ocrState.selectedBases = new Set();
+      renderOcrPanel();
+    });
+    $('#ocrPaperSelSave')?.addEventListener('click', () => {
+      const arr = Array.from(ocrState.selectedBases);
+      let added = 0;
+      for (const base of arr) {
+        const w = ocrState.words.find((x) => x.base === base) || resolveWord(base);
+        if (w && w.inDict && !findEntryByText(base)) {
+          if (addWordToBook(base, ['纸面选词', TIER_META[w.tier].label])) added += 1;
+        }
+      }
+      updateBadges();
+      renderOcrPanel();
+      toast(added ? `已将纸面选中的 ${added} 个词收进生词本` : '所选词典词汇已全部在生词本中');
+    });
+    $('#ocrPaperSelToBook')?.addEventListener('click', () => {
+      const arr = Array.from(ocrState.selectedBases);
+      if (!arr.length) return;
+      const lines = arr.map((base) => {
+        const w = ocrState.words.find((x) => x.base === base) || resolveWord(base);
+        const zh = w && w.senses.length ? sensesToZh(w.senses.slice(0, 2)) : '';
+        return zh ? `${base}\t${zh}` : base;
+      });
+      openImportBookModal('纸面圈选词库', lines.join('\n'));
+    });
+
+    // 纸面画布：单击点词 + 按住鼠标拖框批量选词
+    const paperCanvas = $('#ocrPaperCanvas');
+    const marqueeEl = $('#ocrMarquee');
+    if (paperCanvas && ocrState.boxes.length) {
+      let dragging = false;
+      let moved = false;
+      let startX = 0;
+      let startY = 0;
+
+      paperCanvas.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        const rect = paperCanvas.getBoundingClientRect();
+        dragging = true;
+        moved = false;
+        startX = e.clientX - rect.left;
+        startY = e.clientY - rect.top;
+
+        const onMove = (ev) => {
+          if (!dragging || !marqueeEl) return;
+          const r = paperCanvas.getBoundingClientRect();
+          const curX = Math.max(0, Math.min(r.width, ev.clientX - r.left));
+          const curY = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+          if (!moved && Math.hypot(curX - startX, curY - startY) > 7) {
+            moved = true;
+            marqueeEl.hidden = false;
+          }
+          if (moved) {
+            marqueeEl.style.left = Math.min(startX, curX) + 'px';
+            marqueeEl.style.top = Math.min(startY, curY) + 'px';
+            marqueeEl.style.width = Math.abs(curX - startX) + 'px';
+            marqueeEl.style.height = Math.abs(curY - startY) + 'px';
+          }
+        };
+
+        const onUp = (ev) => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          if (!dragging) return;
+          dragging = false;
+          if (moved && marqueeEl) {
+            const r = paperCanvas.getBoundingClientRect();
+            const curX = Math.max(0, Math.min(r.width, ev.clientX - r.left));
+            const curY = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+            const x1 = (Math.min(startX, curX) / r.width) * 100;
+            const y1 = (Math.min(startY, curY) / r.height) * 100;
+            const x2 = (Math.max(startX, curX) / r.width) * 100;
+            const y2 = (Math.max(startY, curY) / r.height) * 100;
+            marqueeEl.hidden = true;
+
+            let count = 0;
+            for (const b of ocrState.boxes) {
+              if (b.isStop && ocrState.hideStop) continue;
+              const bx2 = b.x + b.w;
+              const by2 = b.y + b.h;
+              const intersects = !(bx2 < x1 || b.x > x2 || by2 < y1 || b.y > y2);
+              if (intersects) {
+                ocrState.selectedBases.add(b.base);
+                count += 1;
+              }
+            }
+            if (count > 0) {
+              toast(`已框选 ${count} 处单词（共选中 ${ocrState.selectedBases.size} 个不同单词）`);
+              renderOcrPanel();
+            }
+            return;
+          }
+          if (marqueeEl) marqueeEl.hidden = true;
+        };
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
+
+      $$('.ocr-bbox', paperCanvas).forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          if (moved) return;
+          e.stopPropagation();
+          const id = Number(btn.dataset.boxId);
+          const base = btn.dataset.boxBase;
+          if (ocrState.multiSelectMode) {
+            if (ocrState.selectedBases.has(base)) ocrState.selectedBases.delete(base);
+            else ocrState.selectedBases.add(base);
+            ocrState.activeBoxId = id;
+          } else {
+            ocrState.activeBoxId = (ocrState.activeBoxId === id) ? null : id;
+          }
+          renderOcrPanel();
+        });
+      });
+    }
 
     // 图片工具
     $('#ocrRotateBtn')?.addEventListener('click', () => {
