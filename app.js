@@ -1699,14 +1699,78 @@ function studyPool(book) {
   return studyPoolCache[book];
 }
 
-const studyEnrich = {};
+const ENRICH_CACHE_KEY = 'shici.enrich.v1';
+const studyEnrich = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ENRICH_CACHE_KEY) || '{}');
+    return (raw && typeof raw === 'object') ? raw : {};
+  } catch (e) { return {}; }
+})();
+const studyEnrichPending = new Set();
+let enrichSaveTimer = null;
+
+function saveStudyEnrichCache() {
+  clearTimeout(enrichSaveTimer);
+  enrichSaveTimer = setTimeout(() => {
+    try {
+      const keys = Object.keys(studyEnrich);
+      if (keys.length > 800) {
+        keys.slice(0, keys.length - 800).forEach((k) => delete studyEnrich[k]);
+      }
+      localStorage.setItem(ENRICH_CACHE_KEY, JSON.stringify(studyEnrich));
+    } catch (e) { /* ignore quota */ }
+  }, 400);
+}
+
+function renderStudyExtraHtml(word, extra) {
+  if (!extra) return '';
+  const extraDefs = extra.defs && extra.defs.length
+    ? `<div class="study-extra fade-in"><div class="se-label">英 文 释 义</div><ul>${extra.defs.filter((d) => d.text && d.text.trim()).slice(0, 2).map((d) => `<li>${esc(d.text)}</li>`).join('')}</ul></div>`
+    : '';
+  const exPick = extra.examples
+    ? (extra.examples.find((x) => x.en && x.en.trim().split(/\s+/).length >= 3) || extra.examples[0])
+    : null;
+  const extraEx = exPick
+    ? `<div class="study-extra fade-in"><div class="se-label">例 句</div><p>${highlightWord(exPick.en, word)}</p></div>`
+    : '';
+  return extraDefs + extraEx;
+}
+
 function ensureStudyEnrich(word) {
-  if (word in studyEnrich) return;
-  studyEnrich[word] = null;
+  const key = String(word || '').toLowerCase();
+  if (!key) return;
+  if (key in studyEnrich || studyEnrichPending.has(key)) return;
+  // 复用查词页已有缓存，0ms 秒出
+  const qc = cacheGet(key);
+  if (qc && (qc.defs?.length || qc.examples?.length)) {
+    studyEnrich[key] = { defs: qc.defs || [], examples: qc.examples || [] };
+    saveStudyEnrichCache();
+    return;
+  }
+  studyEnrichPending.add(key);
   fetchDictApi(word).then((d) => {
-    studyEnrich[word] = d;
-    if (ui.study && ui.study.queue[ui.study.i] === word) renderStudy();
-  }).catch(() => {});
+    studyEnrichPending.delete(key);
+    studyEnrich[key] = d ? { defs: (d.defs || []).slice(0, 2), examples: (d.examples || []).slice(0, 2) } : { defs: [], examples: [] };
+    saveStudyEnrichCache();
+    // 局部无闪动补全，不再整卡重绘！
+    const slot = $('#studyExtraSlot');
+    if (slot && slot.dataset.word === key && !slot.innerHTML.trim()) {
+      const html = renderStudyExtraHtml(word, studyEnrich[key]);
+      if (html) slot.innerHTML = html;
+    }
+  }).catch(() => {
+    studyEnrichPending.delete(key);
+  });
+}
+
+// 后台预加载接下来 6 个词的英文释义与例句，翻面时 0ms 秒出
+function prefetchStudyQueue(queue, startIdx = 0, lookahead = 6) {
+  if (!Array.isArray(queue) || !queue.length) return;
+  const end = Math.min(queue.length, startIdx + lookahead + 1);
+  for (let i = startIdx; i < end; i++) {
+    const w = queue[i];
+    if (w) ensureStudyEnrich(w);
+  }
 }
 
 function studyDailyReset() {
@@ -1963,6 +2027,7 @@ function startStudy(mode) {
     return;
   }
   ui.study = { queue, i: 0, flipped: false, mode: mode || 'mix', stats: { good: 0, fuzzy: 0, bad: 0 } };
+  prefetchStudyQueue(queue, 0, 6);
   renderStudy();
 }
 
@@ -2071,17 +2136,10 @@ function renderStudySession(root) {
   const formsHtml = info.forms && info.forms.length
     ? `<div class="forms">${info.forms.slice(0, 4).map((x) => `<span class="form-chip">${esc(x)}</span>`).join('')}</div>`
     : '';
-  if (info.hasLocal && !(word in studyEnrich)) ensureStudyEnrich(word);
-  const extra = studyEnrich[word];
-  const extraDefs = extra && extra.defs && extra.defs.length
-    ? `<div class="study-extra"><div class="se-label">英 文 释 义</div><ul>${extra.defs.filter((d) => d.text && d.text.trim()).slice(0, 2).map((d) => `<li>${esc(d.text)}</li>`).join('')}</ul></div>`
-    : '';
-  const exPick = extra && extra.examples
-    ? (extra.examples.find((x) => x.en && x.en.trim().split(/\s+/).length >= 3) || extra.examples[0])
-    : null;
-  const extraEx = exPick
-    ? `<div class="study-extra"><div class="se-label">例 句</div><p>${highlightWord(exPick.en, word)}</p></div>`
-    : '';
+  const wordKey = String(word || '').toLowerCase();
+  if (info.hasLocal) prefetchStudyQueue(s.queue, s.i, 6);
+  const extra = studyEnrich[wordKey] || studyEnrich[word];
+  const extraSlotHtml = `<div id="studyExtraSlot" data-word="${esc(wordKey)}">${renderStudyExtraHtml(word, extra)}</div>`;
   const tagsHtml = tags.length
     ? `<div class="meta">${tags.map((t) => `<span class="chip exam">${esc(t)}</span>`).join('')}</div>`
     : '';
@@ -2111,8 +2169,7 @@ function renderStudySession(root) {
           ${polyHtml}
           ${formsHtml}
           ${tagsHtml}
-          ${extraDefs}
-          ${extraEx}
+          ${extraSlotHtml}
           ${stageHtml}
           <button class="btn ghost study-add" type="button" id="studyAddBtn" ${alreadySaved ? 'disabled' : ''}>${alreadySaved ? '已在生词本' : '收进生词本 (S)'}</button>
           <div class="grade-inline">
