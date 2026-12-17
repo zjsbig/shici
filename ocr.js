@@ -1289,6 +1289,7 @@
               <div class="ocr-dz-sub">支持英文课本、试卷、论文截图、网页拍照；浏览器本地识别，不上传服务器，保护隐私</div>
               <div class="ocr-dz-actions">
                 <button class="btn primary" type="button" id="ocrPickBtn">选择图片 / 拍照</button>
+                <button class="btn ghost" type="button" id="ocrPasteClipBtn">📋 粘贴剪贴板</button>
                 <button class="btn ghost" type="button" id="ocrDemoBtn2">用示例图测试</button>
               </div>
             </div>
@@ -1300,6 +1301,7 @@
                 </div>
                 <div class="ocr-img-tools">
                   <button class="btn ghost sm" type="button" id="ocrPickBtn">换一张图</button>
+                  <button class="btn ghost sm" type="button" id="ocrPasteClipBtn">粘贴新图</button>
                   <button class="btn ghost sm" type="button" id="ocrRotateBtn">旋转 90°</button>
                   <label class="ocr-toggle sm">
                     <input type="checkbox" id="ocrEnhanceChk" ${ocrState.enhance ? 'checked' : ''}>
@@ -1307,6 +1309,7 @@
                   </label>
                   <button class="btn primary sm" type="button" id="ocrRerunBtn" ${ocrState.recognizing ? 'disabled' : ''}>重新识别</button>
                 </div>
+                <div class="ocr-drop-hint">随时可拖拽新图片/文件到页面任意位置，或按 ${IS_MAC ? '⌘V' : 'Ctrl+V'} 粘贴替换</div>
               </div>
               <div class="ocr-text-col">
                 <div class="ocr-col-head">
@@ -1324,10 +1327,11 @@
               <div class="ocr-dz-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
               </div>
-              <div class="ocr-dz-title">点击选择文件或拖拽到这里，自动提取英文并逐字逐句翻译</div>
+              <div class="ocr-dz-title">点击选择文件、拖拽到这里，或直接按 <kbd>${IS_MAC ? '⌘V' : 'Ctrl+V'}</kbd> 粘贴复制的文件</div>
               <div class="ocr-dz-sub">支持 <b>PDF</b>（文字版 & 扫描版自动 OCR）、<b>Word (.docx)</b>、<b>TXT / Markdown</b>、<b>SRT / VTT 英文字幕</b>、<b>HTML</b></div>
               <div class="ocr-dz-actions">
                 <button class="btn primary" type="button" id="ocrDocPickBtn">选择文件上传</button>
+                <button class="btn ghost" type="button" id="ocrPasteClipBtn">📋 粘贴剪贴板</button>
                 <button class="btn ghost" type="button" id="ocrDocDemoBtn">用示例字幕文件测试</button>
               </div>
             </div>
@@ -1340,9 +1344,11 @@
                 ${ocrState.docPages ? `<span class="chip">共 ${ocrState.docPages} 页</span>` : ''}
               </div>
               <div class="ocr-doc-acts">
+                <button class="btn ghost sm" type="button" id="ocrPasteClipBtn">粘贴新文件</button>
                 <button class="btn ghost sm" type="button" id="ocrDocPickBtn">换一个文件</button>
               </div>
             </div>
+            <div class="ocr-drop-hint" style="margin-top:6px">随时可拖拽新文件/图片到页面任意位置，或按 ${IS_MAC ? '⌘V' : 'Ctrl+V'} 粘贴替换</div>
             ${ocrState.docNote ? `<p class="hint" style="margin:6px 0 10px">${esc(ocrState.docNote)}</p>` : ''}
             ${ocrState.docPdf && ocrState.docPages > 1 ? `
               <div class="ocr-pdf-pager">
@@ -1452,7 +1458,7 @@
     const dz = $('#ocrDropzone');
     if (dz) {
       dz.addEventListener('click', (e) => {
-        if (e.target.closest('#ocrDemoBtn2')) return;
+        if (e.target.closest('#ocrDemoBtn2, #ocrPasteClipBtn')) return;
         triggerPick();
       });
       dz.addEventListener('keydown', (e) => {
@@ -1483,7 +1489,7 @@
     const docDz = $('#ocrDocDropzone');
     if (docDz) {
       docDz.addEventListener('click', (e) => {
-        if (e.target.closest('#ocrDocDemoBtn')) return;
+        if (e.target.closest('#ocrDocDemoBtn, #ocrPasteClipBtn')) return;
         triggerDocPick();
       });
       docDz.addEventListener('keydown', (e) => {
@@ -1513,6 +1519,41 @@
       const maxP = Math.min(15, ocrState.docPages || 1);
       ocrState.docPageRange = `1-${maxP}`;
       extractPdfRange(ocrState.docPdf, ocrState.docPageRange);
+    });
+
+    // 显式「粘贴剪贴板」按钮（支持读取剪贴板截图，或引导直接 Ctrl+V 粘贴文件）
+    $('#ocrPasteClipBtn')?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (navigator.clipboard && typeof navigator.clipboard.read === 'function') {
+        try {
+          const clipItems = await navigator.clipboard.read();
+          for (const ci of clipItems) {
+            const imgType = ci.types.find((t) => t.startsWith('image/'));
+            if (imgType) {
+              const blob = await ci.getType(imgType);
+              const ext = imgType.split('/')[1] || 'png';
+              const f = new File([blob], `剪贴板图片.${ext}`, { type: imgType });
+              handleImageFile(f);
+              return;
+            }
+          }
+          // 若剪贴板里是纯英文文本，在文本模式或直接分析
+          if (navigator.clipboard.readText) {
+            const txt = (await navigator.clipboard.readText() || '').trim();
+            if (txt && /[A-Za-z]{3,}/.test(txt)) {
+              ocrState.inputMode = 'text';
+              analyzeText(txt, { autoTranslate: true });
+              toast('已粘贴剪贴板中的英文文本并开始翻译');
+              return;
+            }
+          }
+          toast(`剪贴板里没有图片；若你复制了本地文件，请直接按 ${IS_MAC ? '⌘V' : 'Ctrl+V'} 粘贴`);
+          return;
+        } catch (err) {
+          // 浏览器限制剪贴板按钮权限时，引导直接 Ctrl+V
+        }
+      }
+      toast(`请直接按键盘 ${IS_MAC ? '⌘V' : 'Ctrl+V'} 粘贴图片或已复制的文件`);
     });
 
     // 示例图 / 示例文件测试
@@ -1737,21 +1778,103 @@
     });
   }
 
-  // 全局支持在「识图」标签页下直接 Ctrl+V / ⌘V 粘贴截图
+  function routeDroppedOrPastedFile(file) {
+    if (!file) return;
+    if (ui.tab !== 'ocr') switchTab('ocr');
+    const ext = ((file.name || '').split('.').pop() || '').toLowerCase();
+    if (file.type && file.type.startsWith('image/')) {
+      handleImageFile(file);
+    } else if (['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'].includes(ext)) {
+      handleImageFile(file);
+    } else {
+      handleDocFile(file);
+    }
+  }
+
+  // 全局粘贴支持：在「识图·文件」或「查词」页按 Ctrl+V / ⌘V 可直接粘贴截图或从资源管理器复制的任意图片/文件
   document.addEventListener('paste', (e) => {
-    if (ui.tab !== 'ocr') return;
-    const items = e.clipboardData && e.clipboardData.items;
-    if (!items) return;
-    for (const item of items) {
-      if (item.type && item.type.startsWith('image/')) {
-        const file = item.getAsFile();
-        if (file) {
-          e.preventDefault();
-          handleImageFile(file);
-          return;
+    const dt = e.clipboardData;
+    if (!dt) return;
+
+    // 1) 优先检测粘贴的文件（支持资源管理器 Ctrl+C 复制的图片 / PDF / DOCX / TXT / SRT 等）
+    if (dt.files && dt.files.length > 0) {
+      const f = dt.files[0];
+      if (f) {
+        e.preventDefault();
+        routeDroppedOrPastedFile(f);
+        return;
+      }
+    }
+
+    // 2) 检测剪贴板 items 里的图片或文件（如微信/QQ/系统截图）
+    const items = dt.items;
+    if (items && items.length) {
+      for (const item of items) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) {
+            e.preventDefault();
+            routeDroppedOrPastedFile(f);
+            return;
+          }
         }
       }
     }
+  });
+
+  // 全页面拖拽上传浮层：无论当前在哪个标签页、是否已有识别结果，拖入图片或文档都能直接松手识别
+  let dragDepth = 0;
+  function getGlobalDropOverlay() {
+    let ov = $('#ocrGlobalDrop');
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = 'ocrGlobalDrop';
+      ov.className = 'ocr-global-drop';
+      ov.hidden = true;
+      ov.innerHTML = `<div class="ocr-gd-card">
+        <div class="ocr-gd-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="42" height="42" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        </div>
+        <div class="ocr-gd-title">松开鼠标，立即识别并逐字逐句翻译</div>
+        <div class="ocr-gd-sub">自动识别图片（JPG / PNG / WebP）与文件（PDF / Word / TXT / Markdown / SRT 字幕 / HTML）</div>
+      </div>`;
+      document.body.appendChild(ov);
+    }
+    return ov;
+  }
+
+  function hasDraggedFiles(e) {
+    const types = e.dataTransfer && e.dataTransfer.types;
+    if (!types) return false;
+    return Array.from(types).includes('Files');
+  }
+
+  window.addEventListener('dragenter', (e) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepth += 1;
+    getGlobalDropOverlay().hidden = false;
+  });
+
+  window.addEventListener('dragover', (e) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  });
+
+  window.addEventListener('dragleave', (e) => {
+    if (!hasDraggedFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) getGlobalDropOverlay().hidden = true;
+  });
+
+  window.addEventListener('drop', (e) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    getGlobalDropOverlay().hidden = true;
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) routeDroppedOrPastedFile(f);
   });
 
   window.renderOcrPanel = renderOcrPanel;
