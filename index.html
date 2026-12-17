@@ -10,8 +10,8 @@
 <link rel="preconnect" href="https://api.dictionaryapi.dev">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=20261215">
-<link rel="stylesheet" href="paper.css?v=20261215">
+<link rel="stylesheet" href="style.css?v=20261217b">
+<link rel="stylesheet" href="paper.css?v=20261217b">
 </head>
 <body>
 <div class="app">
@@ -39,6 +39,7 @@
 
     <nav class="tabs" role="tablist" aria-label="主导航">
       <button class="tab active" data-tab="lookup" role="tab" aria-selected="true">查词</button>
+      <button class="tab" data-tab="ocr" role="tab" aria-selected="false">识图·文件<span class="tab-dot" aria-hidden="true"></span></button>
       <button class="tab" data-tab="book" role="tab" aria-selected="false">生词本<span class="badge" id="badgeBook">0</span></button>
       <button class="tab" data-tab="study" role="tab" aria-selected="false">背单词</button>
       <button class="tab" data-tab="hub" role="tab" aria-selected="false">学习</button>
@@ -53,7 +54,7 @@
       <div class="hero">
         <div class="kicker">拾 遗 补 阙 · 日 有 所 得</div>
         <h1>把遇到的英文，收进自己的本子</h1>
-        <p class="sub">近两万词离线词库，英汉互查、秒收生词；内置考研真题阅读与四六级词书，也支持导入自己的词库。免登录、零广告，打开即用。</p>
+        <p class="sub">近两万词离线词库，英汉互查、拍图识词与逐字逐句翻译；内置考研真题阅读与四六级词书，也支持导入自己的词库。免登录、零广告，打开即用。</p>
       </div>
 
       <div class="search-wrap">
@@ -62,6 +63,10 @@
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
           </span>
           <input id="q" type="text" placeholder="输入英文或中文，回车查询；⌘S 直接收藏" spellcheck="false" maxlength="200" aria-label="要查的英文或中文" aria-autocomplete="list" aria-controls="searchSuggest">
+          <button class="search-ocr-btn" id="searchOcrBtn" type="button" title="拍图与文件识词 · 逐字逐句翻译" aria-label="上传图片或文件识别单词与翻译">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2-2v-2"/><circle cx="12" cy="12" r="3.2"/></svg>
+            <span>识图/文件</span>
+          </button>
           <button class="btn primary" type="submit">查一下</button>
         </form>
         <div id="searchSuggest" class="search-suggest" role="listbox" hidden></div>
@@ -98,6 +103,14 @@
           </div>
         </aside>
       </div>
+    </section>
+
+    <!-- 拍图与文件识词、逐字逐句翻译 -->
+    <section class="panel" id="panel-ocr">
+      <div class="panel-head">
+        <h2>拍图与文件识词 · 逐字逐句翻译 <span class="muted" id="ocrSub">支持图片、PDF、Word、TXT、字幕文件，自动难度分档并逐字逐句精译</span></h2>
+      </div>
+      <div id="ocrRoot"></div>
     </section>
 
     <!-- 生词本 -->
@@ -307,9 +320,10 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="dict.js?v=20261215"></script>
-<script src="wordbooks.js?v=20261215"></script>
-<script src="sync.js?v=20261215"></script>
-<script src="app.js?v=20261215b"></script>
+<script src="dict.js?v=20261217"></script>
+<script src="wordbooks.js?v=20261217"></script>
+<script src="sync.js?v=20261217"></script>
+<script src="app.js?v=20261217"></script>
+<script src="ocr.js?v=20261217b"></script>
 </body>
 </html>

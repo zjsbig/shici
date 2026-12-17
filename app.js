@@ -399,17 +399,69 @@ function getLocal(word) {
   };
 }
 
-// 常见词形还原：apples → apple，running → run(ning)，studied → study
+// 常见不规则变形映射（用于查词与拍图识词的词形还原）
+const IRREGULAR_LEMMAS = {
+  was: 'be', were: 'be', been: 'be', am: 'be', is: 'be', are: 'be',
+  had: 'have', has: 'have', did: 'do', done: 'do', does: 'do',
+  went: 'go', gone: 'go', came: 'come', saw: 'see', seen: 'see',
+  took: 'take', taken: 'take', made: 'make', gave: 'give', given: 'give',
+  found: 'find', thought: 'think', told: 'tell', became: 'become',
+  left: 'leave', felt: 'feel', brought: 'bring', began: 'begin', begun: 'begin',
+  kept: 'keep', held: 'hold', wrote: 'write', written: 'write',
+  stood: 'stand', heard: 'hear', meant: 'mean', met: 'meet',
+  ran: 'run', paid: 'pay', sat: 'sit', spoke: 'speak', spoken: 'speak',
+  led: 'lead', grew: 'grow', grown: 'grow', lost: 'lose', fell: 'fall', fallen: 'fall',
+  sent: 'send', built: 'build', understood: 'understand', drew: 'draw', drawn: 'draw',
+  broke: 'break', broken: 'break', spent: 'spend', rose: 'rise', risen: 'rise',
+  drove: 'drive', driven: 'drive', bought: 'buy', wore: 'wear', worn: 'wear',
+  chose: 'choose', chosen: 'choose', sought: 'seek', caught: 'catch', taught: 'teach',
+  fought: 'fight', sold: 'sell', knew: 'know', known: 'know', showed: 'show', shown: 'show',
+  better: 'good', best: 'good', worse: 'bad', worst: 'bad',
+  children: 'child', men: 'man', women: 'woman', people: 'person',
+  teeth: 'tooth', feet: 'foot', mice: 'mouse', geese: 'goose',
+  criteria: 'criterion', phenomena: 'phenomenon', analyses: 'analysis',
+  crises: 'crisis', theses: 'thesis', hypotheses: 'hypothesis', indices: 'index',
+};
+
+// 常见词形还原：apples → apple，running → run，stopped → stop，studied → study，quickly → quick
 function guessLemmas(word) {
   const w = word.toLowerCase();
   const out = [];
-  if (w.endsWith('ies')) out.push(w.slice(0, -3) + 'y');
-  if (w.endsWith('ied')) out.push(w.slice(0, -3) + 'y');
-  if (w.endsWith('es')) out.push(w.slice(0, -2));
-  if (w.endsWith('ed')) out.push(w.slice(0, -2), w.slice(0, -1));
-  if (w.endsWith('ing')) out.push(w.slice(0, -3), w.slice(0, -3) + 'e');
-  if (w.endsWith('s')) out.push(w.slice(0, -1));
-  return [...new Set(out)].filter((x) => x.length >= 2);
+  if (IRREGULAR_LEMMAS[w]) out.push(IRREGULAR_LEMMAS[w]);
+  if (w.endsWith('ies') && w.length > 4) out.push(w.slice(0, -3) + 'y');
+  if (w.endsWith('ied') && w.length > 4) out.push(w.slice(0, -3) + 'y');
+  if (w.endsWith('ier') && w.length > 4) out.push(w.slice(0, -3) + 'y');
+  if (w.endsWith('iest') && w.length > 5) out.push(w.slice(0, -4) + 'y');
+  if (w.endsWith('ves') && w.length > 4) out.push(w.slice(0, -3) + 'f', w.slice(0, -3) + 'fe');
+  if (w.endsWith('es') && w.length > 3) out.push(w.slice(0, -2), w.slice(0, -1));
+  if (w.endsWith('ed') && w.length > 3) {
+    const stem = w.slice(0, -2);
+    out.push(stem, w.slice(0, -1));
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
+      out.push(stem.slice(0, -1));
+    }
+  }
+  if (w.endsWith('ing') && w.length > 4) {
+    const stem = w.slice(0, -3);
+    out.push(stem, stem + 'e');
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
+      out.push(stem.slice(0, -1));
+    }
+  }
+  if (w.endsWith('ily') && w.length > 4) out.push(w.slice(0, -3) + 'y');
+  if (w.endsWith('ly') && w.length > 4) out.push(w.slice(0, -2), w.slice(0, -2) + 'e');
+  if (w.endsWith('er') && w.length > 4) {
+    const stem = w.slice(0, -2);
+    out.push(stem, stem + 'e');
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) out.push(stem.slice(0, -1));
+  }
+  if (w.endsWith('est') && w.length > 5) {
+    const stem = w.slice(0, -3);
+    out.push(stem, stem + 'e');
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) out.push(stem.slice(0, -1));
+  }
+  if (w.endsWith('s') && !w.endsWith('ss') && w.length > 3) out.push(w.slice(0, -1));
+  return [...new Set(out)].filter((x) => x.length >= 2 && x !== w);
 }
 
 // 编辑距离（允许相邻字母互换算 1 步，专治 supreior → superior 这类手滑）
@@ -749,7 +801,21 @@ function renderSearchSuggest(q) {
   box.hidden = false;
 }
 
-async function fetchTranslate(text, pair = 'en|zh-CN') {
+async function fetchGoogleTranslate(text, pair = 'en|zh-CN') {
+  const [slRaw, tlRaw] = String(pair).split('|');
+  const sl = slRaw === 'zh-CN' ? 'zh-CN' : (slRaw || 'en');
+  const tl = tlRaw || 'zh-CN';
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
+  const res = await fetchWithTimeout(url, 8000);
+  if (!res.ok) throw new Error('Google 翻译服务没有响应');
+  const data = await res.json();
+  if (!Array.isArray(data) || !Array.isArray(data[0])) throw new Error('翻译解析失败');
+  const translated = data[0].map((seg) => (Array.isArray(seg) ? seg[0] : '')).join('').trim();
+  if (!translated) throw new Error('翻译结果为空');
+  return { text: decodeEntities(translated), alt: [], engine: 'google' };
+}
+
+async function fetchMyMemoryTranslate(text, pair = 'en|zh-CN') {
   const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(pair)}`;
   const res = await fetchWithTimeout(url, 10000);
   if (!res.ok) throw new Error('翻译服务没有响应');
@@ -773,7 +839,25 @@ async function fetchTranslate(text, pair = 'en|zh-CN') {
     alt.push(t);
     if (alt.length >= 2) break;
   }
-  return { text: text2, alt };
+  return { text: text2, alt, engine: 'mymemory' };
+}
+
+async function fetchTranslate(text, pair = 'en|zh-CN') {
+  // 优先走 MyMemory（国内外直连稳定），失败或额度用尽自动切 Google Translate 公开接口；
+  // 若句子较长（>60 字符），并行择优：Google 句译更流畅，超时或不可达时无缝回落 MyMemory。
+  const isLong = String(text || '').trim().length > 60;
+  if (isLong) {
+    try {
+      return await fetchGoogleTranslate(text, pair);
+    } catch (e) {
+      return await fetchMyMemoryTranslate(text, pair);
+    }
+  }
+  try {
+    return await fetchMyMemoryTranslate(text, pair);
+  } catch (e) {
+    return await fetchGoogleTranslate(text, pair);
+  }
 }
 
 async function fetchDictApi(word) {
@@ -3527,6 +3611,7 @@ function switchTab(name) {
     b.setAttribute('aria-selected', String(on));
   });
   $$('.panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${name}`));
+  if (name === 'ocr' && typeof window.renderOcrPanel === 'function') window.renderOcrPanel();
   if (name === 'book') renderBook();
   if (name === 'study') renderStudy();
   if (name === 'hub') renderHub();
@@ -3545,6 +3630,10 @@ function bindEvents() {
     const q = $('#q').value.trim();
     if (!q) { $('#q').focus(); return; }
     doLookup(q);
+  });
+
+  $('#searchOcrBtn')?.addEventListener('click', () => {
+    switchTab('ocr');
   });
 
   // 搜索实时联想 + 键盘导航
@@ -4306,7 +4395,7 @@ function init() {
   const hash = (location.hash || '').replace('#', '');
   if (hash.startsWith('sync=')) {
     checkHashSync();
-  } else if (['lookup', 'book', 'study', 'hub', 'review', 'stats'].includes(hash)) {
+  } else if (['lookup', 'ocr', 'book', 'study', 'hub', 'review', 'stats'].includes(hash)) {
     switchTab(hash);
   }
 
